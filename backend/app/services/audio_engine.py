@@ -315,10 +315,19 @@ def generate_midi_and_audio(
     musical_key: str,
     bars: int = 4,
     render_audio: bool = True,
+    seed: int | None = None,
+    swing: float = 0.0,
+    velocity: int = 105,
+    quantize: str = "1/16",
+    time_signature: str = "4/4",
+    include_percussion: bool = True,
 ) -> dict[str, Any]:
-    """Generate real MIDI file and optionally synthesize real WAV audio."""
+    """Generate real reproducible MIDI file and optionally synthesize real WAV audio."""
     sr = 44100
-    beats_per_bar = 4
+    ts_parts = time_signature.split("/")
+    ts_num = int(ts_parts[0]) if len(ts_parts) == 2 and ts_parts[0].isdigit() else 4
+    ts_den = int(ts_parts[1]) if len(ts_parts) == 2 and ts_parts[1].isdigit() else 4
+    beats_per_bar = ts_num if ts_den == 4 else max(2, int(ts_num * 4 / ts_den))
     total_beats = bars * beats_per_bar
     sec_per_beat = 60.0 / bpm
     total_sec = total_beats * sec_per_beat
@@ -326,24 +335,47 @@ def generate_midi_and_audio(
     root_midi, is_minor = _parse_key_root(musical_key)
     scale_intervals = [0, 2, 3, 5, 7, 8, 10] if is_minor else [0, 2, 4, 5, 7, 9, 11]
 
+    seed_used = int(seed) if seed is not None else 42
+    rng = np.random.default_rng(seed_used)
+    base_vel = max(20, min(127, int(velocity)))
+    q_step = {"1/4": 1.0, "1/8": 0.5, "1/16": 0.25}.get(quantize, 0.25)
+
+    def _quantize_and_swing(beat_pos: float) -> float:
+        q = round(beat_pos / q_step) * q_step
+        frac = q - int(q)
+        if swing > 0.0 and abs(frac - 0.5) < 0.01:
+            q += swing * 0.25
+        return max(0.0, min(float(total_beats) - 0.05, q))
+
+    def _vel(scale_factor: float = 1.0) -> int:
+        jitter = int(rng.integers(-6, 7)) if seed is not None else 0
+        return max(20, min(127, int(base_vel * scale_factor) + jitter))
+
     # Build real MIDI file
     mid = mido.MidiFile(ticks_per_beat=480)
     track = mido.MidiTrack()
     mid.tracks.append(track)
+    track.append(mido.MetaMessage("time_signature", numerator=ts_num, denominator=ts_den, time=0))
     track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
 
     midi_events: list[dict[str, Any]] = []
     if gen_type == "drum_pattern":
         for b in range(total_beats):
-            midi_events.append({"beat": float(b), "note": 36, "vel": 115, "dur": 0.25, "role": "kick"})
+            midi_events.append({"beat": float(b), "note": 36, "vel": _vel(1.05), "dur": 0.25, "role": "kick"})
             if b % 2 == 1:
-                midi_events.append({"beat": float(b), "note": 38, "vel": 100, "dur": 0.25, "role": "snare"})
-            midi_events.append({"beat": b + 0.5, "note": 42, "vel": 85, "dur": 0.2, "role": "hihat"})
+                midi_events.append({"beat": float(b), "note": 38, "vel": _vel(0.95), "dur": 0.25, "role": "snare"})
+                if include_percussion:
+                    midi_events.append({"beat": float(b), "note": 39, "vel": _vel(0.9), "dur": 0.2, "role": "clap"})
+            midi_events.append({"beat": _quantize_and_swing(b + 0.5), "note": 42, "vel": _vel(0.78), "dur": 0.2, "role": "hihat"})
+            if include_percussion and b % beats_per_bar == beats_per_bar - 1:
+                midi_events.append({"beat": _quantize_and_swing(b + 0.5), "note": 46, "vel": _vel(0.85), "dur": 0.35, "role": "open_hihat"})
+                midi_events.append({"beat": _quantize_and_swing(b + 0.75), "note": 56, "vel": _vel(0.72), "dur": 0.2, "role": "perc"})
     elif gen_type == "bassline":
         for b in range(total_beats):
-            note = root_midi - 24 + scale_intervals[(b // 4) % len(scale_intervals)]
-            pos = b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b)
-            midi_events.append({"beat": pos, "note": note, "vel": 110, "dur": 0.4, "role": "bass"})
+            deg_idx = (b // beats_per_bar + int(rng.integers(0, 2) if seed is not None else 0)) % len(scale_intervals)
+            note = root_midi - 24 + scale_intervals[deg_idx]
+            pos = _quantize_and_swing(b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b))
+            midi_events.append({"beat": pos, "note": note, "vel": _vel(1.0), "dur": 0.4, "role": "bass"})
     elif gen_type in ("chord_progression", "arpeggio"):
         prog = [0, 5, 3, 4]
         for bar_i in range(bars):
@@ -351,28 +383,35 @@ def generate_midi_and_audio(
             chord_notes = [root_midi + scale_intervals[(deg + k) % 7] for k in (0, 2, 4)]
             if gen_type == "chord_progression":
                 for cn in chord_notes:
-                    midi_events.append({"beat": float(bar_i * 4), "note": cn, "vel": 85, "dur": 3.5, "role": "chord"})
+                    midi_events.append({"beat": float(bar_i * beats_per_bar), "note": cn, "vel": _vel(0.82), "dur": float(beats_per_bar - 0.5), "role": "chord"})
             else:
-                for step in range(8):
+                steps = beats_per_bar * 2
+                for step in range(steps):
                     cn = chord_notes[step % len(chord_notes)]
-                    midi_events.append({"beat": bar_i * 4 + step * 0.5, "note": cn, "vel": 95, "dur": 0.4, "role": "arp"})
+                    midi_events.append({"beat": _quantize_and_swing(bar_i * beats_per_bar + step * 0.5), "note": cn, "vel": _vel(0.9), "dur": 0.4, "role": "arp"})
     else:  # melody or full_beat
         mel_pattern = [0, 2, 4, 3, 2, 1, 0, 4]
+        if seed is not None and seed_used != 42:
+            rng.shuffle(mel_pattern)
         for b in range(total_beats):
             if gen_type == "full_beat":
-                midi_events.append({"beat": float(b), "note": 36, "vel": 115, "dur": 0.25, "role": "kick"})
-                midi_events.append({"beat": b + 0.5, "note": 42, "vel": 80, "dur": 0.2, "role": "hihat"})
-                bass_note = root_midi - 24 + (0 if b % 8 < 4 else scale_intervals[5])
-                midi_events.append({"beat": b + 0.5, "note": bass_note, "vel": 105, "dur": 0.4, "role": "bass"})
+                midi_events.append({"beat": float(b), "note": 36, "vel": _vel(1.05), "dur": 0.25, "role": "kick"})
+                if b % 2 == 1 and include_percussion:
+                    midi_events.append({"beat": float(b), "note": 39, "vel": _vel(0.88), "dur": 0.2, "role": "clap"})
+                midi_events.append({"beat": _quantize_and_swing(b + 0.5), "note": 42, "vel": _vel(0.76), "dur": 0.2, "role": "hihat"})
+                if include_percussion and b % beats_per_bar == beats_per_bar - 1:
+                    midi_events.append({"beat": _quantize_and_swing(b + 0.5), "note": 46, "vel": _vel(0.82), "dur": 0.35, "role": "open_hihat"})
+                bass_note = root_midi - 24 + (0 if b % (beats_per_bar * 2) < beats_per_bar else scale_intervals[5])
+                midi_events.append({"beat": _quantize_and_swing(b + 0.5), "note": bass_note, "vel": _vel(0.98), "dur": 0.4, "role": "bass"})
             m_note = root_midi + scale_intervals[mel_pattern[b % len(mel_pattern)] % len(scale_intervals)]
-            midi_events.append({"beat": float(b), "note": m_note, "vel": 98, "dur": 0.45, "role": "lead"})
+            midi_events.append({"beat": float(b), "note": m_note, "vel": _vel(0.92), "dur": 0.45, "role": "lead"})
 
     # Convert events to delta-tick MIDI messages
     raw_msgs: list[tuple[int, mido.Message]] = []
     for ev in midi_events:
         on_tick = int(ev["beat"] * 480)
         off_tick = int((ev["beat"] + ev["dur"]) * 480)
-        ch = 9 if ev["role"] in ("kick", "snare", "hihat") else 0
+        ch = 9 if ev["role"] in ("kick", "snare", "hihat", "open_hihat", "clap", "perc") else 0
         raw_msgs.append((on_tick, mido.Message("note_on", note=int(ev["note"]), velocity=int(ev["vel"]), channel=ch)))
         raw_msgs.append((off_tick, mido.Message("note_off", note=int(ev["note"]), velocity=0, channel=ch)))
     raw_msgs.sort(key=lambda x: x[0])
@@ -400,28 +439,38 @@ def generate_midi_and_audio(
                 continue
             t = np.linspace(0, len_s / sr, len_s, endpoint=False)
             role = ev["role"]
+            vel_gain = float(ev["vel"]) / 115.0
 
             if role == "kick":
                 freq_env = preset["kick_freq"] + 110.0 * np.exp(-t * 38.0)
                 phase = 2.0 * np.pi * np.cumsum(freq_env) / sr
-                sig = np.sin(phase) * np.exp(-t * 11.0) * 0.85
+                sig = np.sin(phase) * np.exp(-t * 11.0) * 0.85 * vel_gain
             elif role == "snare":
                 noise = np.random.default_rng(42).uniform(-1, 1, len_s)
                 tone = np.sin(2 * np.pi * 185.0 * t) * np.exp(-t * 22.0)
-                sig = (noise * 0.45 * np.exp(-t * 16.0) + tone * 0.4)
+                sig = (noise * 0.45 * np.exp(-t * 16.0) + tone * 0.4) * vel_gain
+            elif role == "clap":
+                noise = np.random.default_rng(99).uniform(-1, 1, len_s)
+                burst = np.exp(-t * 28.0) + 0.5 * np.exp(-np.maximum(0.0, t - 0.015) * 32.0)
+                sig = noise * 0.42 * burst * vel_gain
             elif role == "hihat":
                 noise = np.random.default_rng(7).uniform(-1, 1, len_s)
-                sig = noise * 0.22 * np.exp(-t * 40.0)
+                sig = noise * 0.22 * np.exp(-t * 40.0) * vel_gain
+            elif role == "open_hihat":
+                noise = np.random.default_rng(17).uniform(-1, 1, len_s)
+                sig = noise * 0.26 * np.exp(-t * 9.0) * vel_gain
+            elif role == "perc":
+                sig = np.sin(2 * np.pi * 540.0 * t) * np.exp(-t * 24.0) * 0.35 * vel_gain
             elif role == "bass":
                 freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
                 saw = 2.0 * (t * freq - np.floor(0.5 + t * freq))
-                sig = (0.65 * np.sin(2 * np.pi * freq * t) + 0.35 * saw) * np.exp(-t * 6.0) * 0.6
+                sig = (0.65 * np.sin(2 * np.pi * freq * t) + 0.35 * saw) * np.exp(-t * 6.0) * 0.6 * vel_gain
             else:
                 freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
                 saw1 = 2.0 * (t * freq - np.floor(0.5 + t * freq))
                 saw2 = 2.0 * (t * (freq * 1.004) - np.floor(0.5 + t * (freq * 1.004)))
                 env = np.minimum(1.0, t / 0.015) * np.exp(-t * 4.5)
-                sig = 0.25 * (saw1 + saw2) * env
+                sig = 0.25 * (saw1 + saw2) * env * vel_gain
 
             buf[start_idx : start_idx + len_s, 0] += sig
             buf[start_idx : start_idx + len_s, 1] += sig
@@ -439,6 +488,11 @@ def generate_midi_and_audio(
         "duration_seconds": round(total_sec, 3),
         "audio_size_bytes": audio_size,
         "midi_size_bytes": out_mid.stat().st_size,
+        "seed_used": seed_used,
+        "swing": swing,
+        "velocity": base_vel,
+        "quantize": quantize,
+        "time_signature": time_signature,
         "events": midi_events[:128],
     }
 
@@ -582,6 +636,35 @@ def render_remix_audio(
     return meta
 
 
+MASTERING_PRESETS: dict[str, dict[str, float]] = {
+    "streaming": {"target_lufs": -14.0, "eq_low_db": 0.5, "eq_mid_db": 0.0, "eq_high_db": 0.5, "limiter_ceiling_db": -1.0},
+    "streaming_balanced": {"target_lufs": -14.0, "eq_low_db": 0.5, "eq_mid_db": 0.0, "eq_high_db": 0.5, "limiter_ceiling_db": -1.0},
+    "club": {"target_lufs": -8.5, "eq_low_db": 2.0, "eq_mid_db": 0.0, "eq_high_db": 1.2, "limiter_ceiling_db": -0.3},
+    "club_loud": {"target_lufs": -8.5, "eq_low_db": 2.0, "eq_mid_db": 0.0, "eq_high_db": 1.2, "limiter_ceiling_db": -0.3},
+    "dj_mix": {"target_lufs": -10.5, "eq_low_db": 1.2, "eq_mid_db": -0.5, "eq_high_db": 1.0, "limiter_ceiling_db": -0.5},
+    "hq_wav": {"target_lufs": -11.0, "eq_low_db": 0.0, "eq_mid_db": 0.0, "eq_high_db": 0.0, "limiter_ceiling_db": -0.5},
+    "vinahouse_punch": {"target_lufs": -8.0, "eq_low_db": 2.8, "eq_mid_db": 0.2, "eq_high_db": 1.5, "limiter_ceiling_db": -0.2},
+    "warm_analog": {"target_lufs": -11.5, "eq_low_db": 1.5, "eq_mid_db": 0.5, "eq_high_db": -0.8, "limiter_ceiling_db": -0.5},
+}
+
+
+def measure_audio_levels(audio_path: Path) -> dict[str, Any]:
+    """Measure real Peak dBFS, RMS dBFS, approximate LUFS, and clipping on an audio file."""
+    data, _sr = sf.read(str(audio_path), always_2d=True)
+    if data.size == 0:
+        return {"peak_dbfs": -90.0, "rms_dbfs": -90.0, "approx_lufs": -90.0, "clipping_detected": False}
+    peak = float(np.max(np.abs(data)))
+    rms = float(np.sqrt(np.mean(np.square(data))))
+    peak_db = 20.0 * np.log10(max(peak, 1e-6))
+    rms_db = 20.0 * np.log10(max(rms, 1e-6))
+    return {
+        "peak_dbfs": round(float(peak_db), 2),
+        "rms_dbfs": round(float(rms_db), 2),
+        "approx_lufs": round(float(rms_db - 0.7), 2),
+        "clipping_detected": bool(peak >= 0.995),
+    }
+
+
 def run_ffmpeg_master_and_export(
     input_path: Path,
     output_path: Path,
@@ -596,28 +679,48 @@ def run_ffmpeg_master_and_export(
     limiter_ceiling_db: float = -0.3,
     title: str = "",
     artist: str = "AI DJ STUDIO",
+    channels: str = "stereo",
+    mastering_preset: str | None = None,
+    bypass_mastering: bool = False,
 ) -> dict[str, Any]:
-    """Run real FFmpeg mastering & export pipeline (MP3 320kbps or WAV 16/24-bit)."""
+    """Run real FFmpeg mastering & export pipeline (MP3, WAV, FLAC) with Peak/RMS/LUFS measurement."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    filters: list[str] = []
-    if abs(eq_low_db) > 0.05:
-        filters.append(f"equalizer=f=90:t=q:w=1.0:g={eq_low_db}")
-    if abs(eq_mid_db) > 0.05:
-        filters.append(f"equalizer=f=1000:t=q:w=1.0:g={eq_mid_db}")
-    if abs(eq_high_db) > 0.05:
-        filters.append(f"equalizer=f=9000:t=q:w=1.0:g={eq_high_db}")
-    if normalize:
-        filters.append(f"loudnorm=I={target_lufs}:TP={limiter_ceiling_db}:LRA=7")
-    else:
-        limit_lin = 10 ** (limiter_ceiling_db / 20.0)
-        filters.append(f"alimiter=limit={limit_lin:.4f}")
+    if mastering_preset and mastering_preset in MASTERING_PRESETS and not bypass_mastering:
+        p_cfg = MASTERING_PRESETS[mastering_preset]
+        if eq_low_db == 0.0:
+            eq_low_db = p_cfg["eq_low_db"]
+        if eq_mid_db == 0.0:
+            eq_mid_db = p_cfg["eq_mid_db"]
+        if eq_high_db == 0.0:
+            eq_high_db = p_cfg["eq_high_db"]
+        target_lufs = p_cfg["target_lufs"]
+        limiter_ceiling_db = p_cfg["limiter_ceiling_db"]
 
-    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-ar", str(sample_rate), "-af", ",".join(filters)]
+    filters: list[str] = []
+    if not bypass_mastering:
+        if abs(eq_low_db) > 0.05:
+            filters.append(f"equalizer=f=90:t=q:w=1.0:g={eq_low_db}")
+        if abs(eq_mid_db) > 0.05:
+            filters.append(f"equalizer=f=1000:t=q:w=1.0:g={eq_mid_db}")
+        if abs(eq_high_db) > 0.05:
+            filters.append(f"equalizer=f=9000:t=q:w=1.0:g={eq_high_db}")
+        if normalize:
+            filters.append(f"loudnorm=I={target_lufs}:TP={limiter_ceiling_db}:LRA=7")
+        else:
+            limit_lin = 10 ** (limiter_ceiling_db / 20.0)
+            filters.append(f"alimiter=limit={limit_lin:.4f}")
+
+    ac = "1" if channels == "mono" else "2"
+    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-ar", str(sample_rate), "-ac", ac]
+    if filters:
+        cmd.extend(["-af", ",".join(filters)])
 
     if out_format == "mp3":
         bitrate = "320k" if quality == "320kbps" else "192k"
         cmd.extend(["-c:a", "libmp3lame", "-b:a", bitrate])
+    elif out_format == "flac":
+        cmd.extend(["-c:a", "flac"])
     else:
         codec = "pcm_s24le" if quality == "24bit" else "pcm_s16le"
         cmd.extend(["-c:a", codec])
@@ -633,10 +736,13 @@ def run_ffmpeg_master_and_export(
         raise RuntimeError(f"FFmpeg export lỗi: {proc.stderr[-500:]}")
 
     info = sf.info(str(output_path))
+    levels = measure_audio_levels(output_path)
     return {
         "file_size_bytes": output_path.stat().st_size,
         "duration_seconds": round(float(info.duration), 3),
         "sample_rate": int(info.samplerate),
+        "channels": int(info.channels),
+        **levels,
     }
 
 

@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Copy, Download, Play, Redo2, Scissors, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Copy, Download, Magnet, Play, Redo2, Scissors, Trash2, Undo2, ZoomIn, ZoomOut } from "lucide-react";
 import { api } from "@/lib/api";
 import { EditorTrack, useStudioStore } from "@/store/studioStore";
 
@@ -15,7 +15,29 @@ export function MultiTrackEditor({ projectId, defaultSource, onSaveState }: Mult
   const { editorTracks, setEditorTracks, undoEditor, redoEditor, historyPast, historyFuture } = useStudioStore();
   const [zoom, setZoom] = useState(12); // px per second
   const [playheadSec, setPlayheadSec] = useState(0);
-  const [outputFormat, setOutputFormat] = useState<"wav" | "mp3">("wav");
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [gridStepSec, setGridStepSec] = useState(0.5);
+  const [autosaveStatus, setAutosaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const isFirstRender = useRef(true);
+  const [outputFormat, setOutputFormat] = useState<"wav" | "mp3" | "flac">("wav");
+
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    setAutosaveStatus("saving");
+    const timer = setTimeout(() => {
+      onSaveState(editorTracks);
+      setAutosaveStatus("saved");
+    }, 2500);
+    return () => clearTimeout(timer);
+  }, [editorTracks]);
+
+  const snapTime = (val: number) => {
+    if (!snapEnabled) return Number(val.toFixed(2));
+    return Number((Math.round(val / gridStepSec) * gridStepSec).toFixed(2));
+  };
   const [rendering, setRendering] = useState(false);
   const [renderProgress, setRenderProgress] = useState(0);
   const [renderError, setRenderError] = useState("");
@@ -158,6 +180,30 @@ export function MultiTrackEditor({ projectId, defaultSource, onSaveState }: Mult
           <button onClick={() => setZoom((z) => Math.min(30, z + 2))} className="rounded border border-studio-border p-1.5 text-slate-300">
             <ZoomIn className="h-3.5 w-3.5" />
           </button>
+          <button
+            onClick={() => setSnapEnabled((s) => !s)}
+            className={`flex items-center gap-1 rounded border px-2.5 py-1.5 text-xs ${
+              snapEnabled ? "border-studio-cyan bg-studio-cyan/15 text-studio-cyan" : "border-studio-border text-slate-400"
+            }`}
+          >
+            <Magnet className="h-3.5 w-3.5" /> Snap {snapEnabled ? `${gridStepSec}s` : "Off"}
+          </button>
+          {snapEnabled && (
+            <select
+              value={gridStepSec}
+              onChange={(e) => setGridStepSec(Number(e.target.value))}
+              className="rounded border border-studio-border bg-studio-panel px-1.5 py-1 text-xs text-slate-200"
+            >
+              <option value={0.25}>1/16 (0.25s)</option>
+              <option value={0.5}>1/8 (0.5s)</option>
+              <option value={1.0}>1/4 (1.0s)</option>
+            </select>
+          )}
+          {autosaveStatus !== "idle" && (
+            <span className="text-[11px] text-slate-400">
+              {autosaveStatus === "saving" ? "Đang tự động lưu..." : "Đã tự động lưu"}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -165,9 +211,9 @@ export function MultiTrackEditor({ projectId, defaultSource, onSaveState }: Mult
           <input
             type="number"
             min={0}
-            step={0.5}
+            step={snapEnabled ? gridStepSec : 0.1}
             value={playheadSec}
-            onChange={(e) => setPlayheadSec(Math.max(0, Number(e.target.value)))}
+            onChange={(e) => setPlayheadSec(Math.max(0, snapTime(Number(e.target.value))))}
             className="w-16 rounded border border-studio-border bg-studio-panel px-2 py-1 font-mono text-white"
           />
           <button
@@ -178,11 +224,12 @@ export function MultiTrackEditor({ projectId, defaultSource, onSaveState }: Mult
           </button>
           <select
             value={outputFormat}
-            onChange={(e) => setOutputFormat(e.target.value as "wav" | "mp3")}
+            onChange={(e) => setOutputFormat(e.target.value as "wav" | "mp3" | "flac")}
             className="rounded border border-studio-border bg-studio-panel px-2 py-1.5 text-xs text-white"
           >
             <option value="wav">WAV</option>
             <option value="mp3">MP3 320k</option>
+            <option value="flac">FLAC</option>
           </select>
           <button
             disabled={rendering || editorTracks.length === 0}

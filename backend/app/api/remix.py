@@ -21,6 +21,7 @@ from app.models.entities import (
 )
 from app.schemas.schemas import (
     ApplyReferenceRequest,
+    ArrangementUpdateRequest,
     AutoRemixRequest,
     LearnReferenceRequest,
     RemixCreateRequest,
@@ -34,10 +35,114 @@ DEFAULT_ARRANGEMENT = [
     {"section_type": "Intro", "bars": 8, "energy": 0.45},
     {"section_type": "Build-up", "bars": 8, "energy": 0.72},
     {"section_type": "Drop 1", "bars": 16, "energy": 0.95},
-    {"section_type": "Break", "bars": 8, "energy": 0.40},
+    {"section_type": "Breakdown", "bars": 8, "energy": 0.40},
     {"section_type": "Drop 2", "bars": 16, "energy": 1.00},
     {"section_type": "Outro", "bars": 8, "energy": 0.50},
 ]
+
+ARRANGEMENT_TEMPLATES = {
+    "vinahouse": [
+        {"section_type": "Intro", "bars": 8, "energy": 0.50},
+        {"section_type": "Build-up", "bars": 8, "energy": 0.78},
+        {"section_type": "Drop", "bars": 16, "energy": 0.98},
+        {"section_type": "Breakdown", "bars": 8, "energy": 0.42},
+        {"section_type": "Main", "bars": 16, "energy": 1.00},
+        {"section_type": "Outro", "bars": 8, "energy": 0.50},
+    ],
+    "viet_remix": [
+        {"section_type": "Intro", "bars": 8, "energy": 0.45},
+        {"section_type": "Breakdown", "bars": 8, "energy": 0.55},
+        {"section_type": "Build-up", "bars": 8, "energy": 0.80},
+        {"section_type": "Drop", "bars": 16, "energy": 0.95},
+        {"section_type": "Outro", "bars": 8, "energy": 0.45},
+    ],
+    "edm": [
+        {"section_type": "Intro", "bars": 16, "energy": 0.40},
+        {"section_type": "Build-up", "bars": 8, "energy": 0.82},
+        {"section_type": "Drop", "bars": 16, "energy": 1.00},
+        {"section_type": "Breakdown", "bars": 16, "energy": 0.35},
+        {"section_type": "Outro", "bars": 8, "energy": 0.45},
+    ],
+    "house": [
+        {"section_type": "Intro", "bars": 16, "energy": 0.50},
+        {"section_type": "Main", "bars": 16, "energy": 0.78},
+        {"section_type": "Breakdown", "bars": 8, "energy": 0.45},
+        {"section_type": "Drop", "bars": 16, "energy": 0.88},
+        {"section_type": "Outro", "bars": 16, "energy": 0.45},
+    ],
+}
+
+
+@router.get("/arrangement-templates")
+def get_arrangement_templates(
+    owner_email: Annotated[str, Depends(require_owner)],
+):
+    return {"templates": ARRANGEMENT_TEMPLATES}
+
+
+@router.put("/{remix_id}/arrangement")
+def update_remix_arrangement(
+    remix_id: str,
+    body: ArrangementUpdateRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    rv = db.query(RemixVersion).filter(RemixVersion.id == remix_id).first()
+    if not rv:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản Remix")
+    if not body.sections:
+        raise HTTPException(status_code=400, detail="Arrangement phải có ít nhất 1 section")
+
+    clean_sections = [
+        {
+            "section_type": str(s.get("section_type", "Section"))[:32],
+            "bars": max(1, min(64, int(s.get("bars", 8)))),
+            "energy": max(0.05, min(1.0, float(s.get("energy", 0.75)))),
+        }
+        for s in body.sections
+    ]
+
+    storage = StorageService()
+    target_rv = rv
+    if body.create_new_version:
+        target_rv = RemixVersion(
+            project_id=rv.project_id,
+            source_track_id=rv.source_track_id,
+            name=body.new_version_name or f"{rv.name} (Arr Edit)",
+            genre=rv.genre,
+            bpm=rv.bpm,
+            musical_key=rv.musical_key,
+            energy=rv.energy,
+            target_duration_seconds=rv.target_duration_seconds,
+            output_duration_seconds=rv.output_duration_seconds,
+            vocal_mode=rv.vocal_mode,
+            melody_mode=rv.melody_mode,
+            waveform_peaks=rv.waveform_peaks or [],
+            config=dict(rv.config or {}),
+            output_storage_key=rv.output_storage_key,
+        )
+        db.add(target_rv)
+        db.flush()
+    else:
+        db.query(ArrangementSection).filter(ArrangementSection.remix_version_id == target_rv.id).delete()
+
+    bar_cursor = 1
+    for idx, sec in enumerate(clean_sections):
+        db.add(
+            ArrangementSection(
+                remix_version_id=target_rv.id,
+                sort_order=idx,
+                section_type=sec["section_type"],
+                start_bar=bar_cursor,
+                bars=sec["bars"],
+                energy=sec["energy"],
+            )
+        )
+        bar_cursor += sec["bars"]
+
+    db.commit()
+    db.refresh(target_rv)
+    return _serialize_remix(target_rv, storage)
 
 
 def _serialize_remix(rv: RemixVersion, storage: StorageService) -> dict:

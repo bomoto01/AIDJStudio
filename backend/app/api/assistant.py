@@ -84,7 +84,7 @@ def assistant_chat(
     if not project:
         raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
 
-    interpretation = interpret_vietnamese_prompt(body.prompt, project)
+    interpretation = interpret_vietnamese_prompt(body.prompt, project, db=db)
     executed = None
     if body.auto_execute and interpretation["understood"] and not interpretation["requires_confirmation"]:
         executed = validate_and_execute_actions(db, project, interpretation["actions"])

@@ -1,13 +1,17 @@
-"""Beat & Sound Library routes with BPM, Key, Genre, Mood, Energy filters & Licenses."""
+"""Beat & Sound Library routes with Search, Favorites, User Sample Upload, Filters & Licenses."""
 
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_owner
-from app.models.entities import AssetLicense, BeatLibraryItem
+from app.models.entities import AppSetting, AssetLicense, BeatLibraryItem, new_id
+from app.services.quota_guard import quota_guard
+from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/library", tags=["Beat & Sound Library"])
 
@@ -71,6 +75,7 @@ def seed_library_if_empty(db: Session) -> None:
 def list_library(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
+    q: str | None = Query(default=None),
     category: str | None = Query(default=None),
     genre: str | None = Query(default=None),
     musical_key: str | None = Query(default=None),
@@ -78,25 +83,41 @@ def list_library(
     bpm_min: float | None = Query(default=None),
     bpm_max: float | None = Query(default=None),
     energy_min: float | None = Query(default=None),
+    favorites_only: bool = Query(default=False),
 ):
     seed_library_if_empty(db)
-    q = db.query(BeatLibraryItem)
+    storage = StorageService()
+    fav_ids = _get_favorite_ids(db)
+    query = db.query(BeatLibraryItem)
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(
+            or_(
+                BeatLibraryItem.name.ilike(term),
+                BeatLibraryItem.category.ilike(term),
+                BeatLibraryItem.genre.ilike(term),
+                BeatLibraryItem.mood.ilike(term),
+                BeatLibraryItem.musical_key.ilike(term),
+            )
+        )
     if category:
-        q = q.filter(BeatLibraryItem.category == category)
+        query = query.filter(BeatLibraryItem.category == category)
     if genre:
-        q = q.filter(BeatLibraryItem.genre == genre)
+        query = query.filter(BeatLibraryItem.genre == genre)
     if musical_key:
-        q = q.filter(BeatLibraryItem.musical_key == musical_key)
+        query = query.filter(BeatLibraryItem.musical_key == musical_key)
     if mood:
-        q = q.filter(BeatLibraryItem.mood.ilike(f"%{mood}%"))
+        query = query.filter(BeatLibraryItem.mood.ilike(f"%{mood}%"))
     if bpm_min is not None:
-        q = q.filter(BeatLibraryItem.bpm >= bpm_min)
+        query = query.filter(BeatLibraryItem.bpm >= bpm_min)
     if bpm_max is not None:
-        q = q.filter(BeatLibraryItem.bpm <= bpm_max)
+        query = query.filter(BeatLibraryItem.bpm <= bpm_max)
     if energy_min is not None:
-        q = q.filter(BeatLibraryItem.energy >= energy_min)
+        query = query.filter(BeatLibraryItem.energy >= energy_min)
 
-    items = q.order_by(BeatLibraryItem.category.asc()).all()
+    items = query.order_by(BeatLibraryItem.category.asc(), BeatLibraryItem.created_at.desc()).all()
+    if favorites_only:
+        items = [it for it in items if it.id in fav_ids]
     licenses = {lic.id: lic for lic in db.query(AssetLicense).all()}
     return {
         "items": [
@@ -110,6 +131,8 @@ def list_library(
                 "mood": it.mood,
                 "energy": it.energy,
                 "duration_seconds": it.duration_seconds,
+                "is_favorite": it.id in fav_ids,
+                "stream_url": storage.get_signed_url(it.storage_key) if it.storage_key else None,
                 "license": {
                     "name": licenses[it.license_id].name,
                     "spdx_id": licenses[it.license_id].spdx_id,
@@ -120,4 +143,139 @@ def list_library(
             }
             for it in items
         ]
+    }
+
+
+def _get_favorite_ids(db: Session) -> set[str]:
+    row = db.query(AppSetting).filter(AppSetting.key == "library_favorites").first()
+    if row and isinstance(row.value, dict):
+        ids = row.value.get("ids")
+        if isinstance(ids, list):
+            return {str(i) for i in ids}
+    return set()
+
+
+@router.post("/{item_id}/favorite")
+def toggle_favorite(
+    item_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    item = db.query(BeatLibraryItem).filter(BeatLibraryItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Không tìm thấy sample trong thư viện")
+    fav_ids = _get_favorite_ids(db)
+    if item_id in fav_ids:
+        fav_ids.remove(item_id)
+        is_fav = False
+    else:
+        fav_ids.add(item_id)
+        is_fav = True
+
+    row = db.query(AppSetting).filter(AppSetting.key == "library_favorites").first()
+    if row is None:
+        row = AppSetting(key="library_favorites", value={"ids": sorted(fav_ids)})
+        db.add(row)
+    else:
+        row.value = {"ids": sorted(fav_ids)}
+    db.commit()
+    return {"id": item_id, "is_favorite": is_fav}
+
+
+def _is_valid_audio_magic(header: bytes) -> bool:
+    if len(header) < 4:
+        return False
+    return (
+        header.startswith(b"RIFF")
+        or header.startswith(b"ID3")
+        or header[:2] in (b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")
+        or header.startswith(b"fLaC")
+        or header.startswith(b"OggS")
+    )
+
+
+@router.post("/upload", status_code=201)
+async def upload_library_sample(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    category: str = Form(default="Custom"),
+    genre: str = Form(default="vinahouse"),
+    bpm: float = Form(default=140.0),
+    musical_key: str = Form(default="Am"),
+    mood: str = Form(default="Custom"),
+    energy: float = Form(default=0.85),
+    license_spdx: str = Form(default="CC-BY-4.0"),
+    license_name: str = Form(default="User Owned / Licensed Sample"),
+    commercial_allowed: bool = Form(default=True),
+):
+    content = await file.read()
+    if not content or len(content) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File sample phải có kích thước từ 1 byte đến 20MB")
+    if not _is_valid_audio_magic(content[:12]):
+        raise HTTPException(status_code=400, detail="Định dạng audio không hợp lệ (chỉ hỗ trợ WAV, MP3, FLAC, OGG)")
+
+    ext = Path(file.filename or "sample.wav").suffix.lower()
+    if ext not in {".wav", ".mp3", ".flac", ".ogg"}:
+        ext = ".wav"
+    item_id = new_id()
+    storage = StorageService()
+    storage_key = f"library_samples/{item_id}{ext}"
+    local_path = storage.local_path_for(storage_key)
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    local_path.write_bytes(content)
+    mime = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac", ".ogg": "audio/ogg"}.get(ext, "audio/wav")
+    res_id = quota_guard.reserve(len(content))
+    try:
+        storage.save_file(storage_key, local_path, mime)
+    finally:
+        quota_guard.release(res_id)
+
+    lic_label = license_name.strip() or "User Licensed Sample"
+    lic = db.query(AssetLicense).filter(AssetLicense.name == lic_label).first()
+    if lic is None:
+        lic = AssetLicense(
+            name=lic_label,
+            spdx_id=license_spdx.strip() or "CUSTOM",
+            commercial_allowed=commercial_allowed,
+            attribution_required=False,
+            source_url="",
+            notes="Sample do người dùng tải lên hợp pháp.",
+        )
+        db.add(lic)
+        db.flush()
+
+    item = BeatLibraryItem(
+        id=item_id,
+        name=name.strip() or (file.filename or "User Sample"),
+        category=category.strip() or "Custom",
+        genre=genre.strip() or "vinahouse",
+        bpm=float(bpm),
+        musical_key=musical_key.strip() or "Am",
+        mood=mood.strip() or "Custom",
+        energy=max(0.0, min(1.0, float(energy))),
+        duration_seconds=4.0,
+        storage_key=storage_key,
+        license_id=lic.id,
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return {
+        "id": item.id,
+        "name": item.name,
+        "category": item.category,
+        "genre": item.genre,
+        "bpm": item.bpm,
+        "musical_key": item.musical_key,
+        "mood": item.mood,
+        "energy": item.energy,
+        "is_favorite": False,
+        "stream_url": storage.get_signed_url(storage_key),
+        "license": {
+            "name": lic.name,
+            "spdx_id": lic.spdx_id,
+            "commercial_allowed": lic.commercial_allowed,
+        },
     }

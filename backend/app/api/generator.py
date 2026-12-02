@@ -41,6 +41,7 @@ def list_generated_assets(
                 "file_size_bytes": a.file_size_bytes,
                 "midi_data": a.midi_data,
                 "stream_url": storage.get_signed_url(a.storage_key),
+                "midi_url": storage.get_signed_url(a.midi_data["midi_key"]) if isinstance(a.midi_data, dict) and a.midi_data.get("midi_key") else None,
                 "created_at": a.created_at.isoformat() if a.created_at else None,
             }
             for a in assets
@@ -72,6 +73,12 @@ def generate_music(
         musical_key=body.musical_key,
         bars=body.bars,
         render_audio=body.render_audio,
+        seed=body.seed,
+        swing=body.swing,
+        velocity=body.velocity,
+        quantize=body.quantize,
+        time_signature=body.time_signature,
+        include_percussion=body.include_percussion,
     )
 
     if body.render_audio and wav_path.exists():
@@ -90,7 +97,20 @@ def generate_music(
         bpm=body.bpm,
         musical_key=body.musical_key,
         storage_key=primary_key,
-        midi_data={"events": res["events"], "midi_key": mid_key, "duration_seconds": res["duration_seconds"]},
+        midi_data={
+            "events": res["events"],
+            "midi_key": mid_key,
+            "duration_seconds": res["duration_seconds"],
+            "seed": res["seed_used"],
+            "swing": res["swing"],
+            "velocity": res["velocity"],
+            "quantize": res["quantize"],
+            "time_signature": res["time_signature"],
+            "bars": body.bars,
+            "genre": body.genre,
+            "bpm": body.bpm,
+            "musical_key": body.musical_key,
+        },
         file_size_bytes=primary_size,
     )
     db.add(asset)
@@ -106,6 +126,11 @@ def generate_music(
         "musical_key": asset.musical_key,
         "duration_seconds": res["duration_seconds"],
         "midi_notes": res["midi_notes"],
+        "seed": res["seed_used"],
+        "swing": res["swing"],
+        "velocity": res["velocity"],
+        "quantize": res["quantize"],
+        "time_signature": res["time_signature"],
         "stream_url": storage.get_signed_url(primary_key),
         "midi_url": storage.get_signed_url(mid_key),
     }

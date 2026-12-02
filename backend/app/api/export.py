@@ -101,6 +101,9 @@ def export_audio(
             normalize=body.normalize,
             title=body.title_metadata or default_title,
             artist=body.artist_metadata,
+            channels=body.channels,
+            mastering_preset=body.mastering_preset,
+            bypass_mastering=body.bypass_mastering,
         )
         res_id = quota_guard.reserve(meta["file_size_bytes"])
         try:
@@ -138,6 +141,10 @@ def export_audio(
             "sample_rate": ef.sample_rate,
             "file_size_bytes": ef.file_size_bytes,
             "duration_seconds": ef.duration_seconds,
+            "peak_dbfs": meta.get("peak_dbfs"),
+            "rms_dbfs": meta.get("rms_dbfs"),
+            "approx_lufs": meta.get("approx_lufs"),
+            "clipping_detected": meta.get("clipping_detected"),
             "download_url": storage.get_signed_url(ef.storage_key),
         }
     except Exception as exc:
@@ -145,3 +152,31 @@ def export_audio(
         job.error_message = str(exc)
         db.commit()
         raise HTTPException(status_code=500, detail=f"Export thất bại: {exc}") from exc
+
+
+@router.post("/async", status_code=202)
+def enqueue_async_export(
+    body: ExportRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Enqueue an asynchronous export job (WAV / MP3 / FLAC) for the background worker."""
+    if not body.remix_version_id and not body.source_track_id:
+        raise HTTPException(status_code=400, detail="Cần chọn remix_version_id hoặc source_track_id")
+    job = AudioJob(
+        project_id=body.project_id,
+        job_type="export",
+        status="queued",
+        progress=0,
+        current_stage="queued",
+        payload=body.model_dump(),
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return {
+        "job_id": job.id,
+        "status": job.status,
+        "job_type": job.job_type,
+        "format": body.format,
+    }

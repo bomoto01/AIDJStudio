@@ -64,6 +64,11 @@ export default function StudioWorkspacePage() {
   const [genGenre, setGenGenre] = useState("vinahouse");
   const [genBpm, setGenBpm] = useState(140);
   const [genKey, setGenKey] = useState("Am");
+  const [genSeed, setGenSeed] = useState<string>("");
+  const [genSwing, setGenSwing] = useState(0);
+  const [genVelocity, setGenVelocity] = useState(105);
+  const [genQuantize, setGenQuantize] = useState<"1/4" | "1/8" | "1/16">("1/16");
+  const [genTimeSig, setGenTimeSig] = useState<"4/4" | "3/4" | "6/8">("4/4");
   const [remixName, setRemixName] = useState("Vinahouse Club Remix");
   const [remixGenre, setRemixGenre] = useState("vinahouse");
   const [remixBpm, setRemixBpm] = useState(140);
@@ -74,7 +79,11 @@ export default function StudioWorkspacePage() {
   const [masterResult, setMasterResult] = useState<any>(null);
   const [exportFormat, setExportFormat] = useState("mp3");
   const [exportQuality, setExportQuality] = useState("320kbps");
+  const [exportChannels, setExportChannels] = useState<"stereo" | "mono">("stereo");
+  const [exportBypass, setExportBypass] = useState(false);
   const [libGenre, setLibGenre] = useState("");
+  const [libQuery, setLibQuery] = useState("");
+  const [libFavOnly, setLibFavOnly] = useState(false);
   const [refProfileName, setRefProfileName] = useState("");
   const [selectedRefProfileId, setSelectedRefProfileId] = useState("");
   const [editBpm, setEditBpm] = useState("");
@@ -112,9 +121,15 @@ export default function StudioWorkspacePage() {
     enabled: !!activeTrackId,
   });
 
-  const { data: libraryData } = useQuery({
-    queryKey: ["library", libGenre],
-    queryFn: () => api.listLibrary(libGenre ? { genre: libGenre } : {}),
+  const { data: libraryData, refetch: refetchLibrary } = useQuery({
+    queryKey: ["library", libGenre, libQuery, libFavOnly],
+    queryFn: () => {
+      const params: Record<string, string> = {};
+      if (libGenre) params.genre = libGenre;
+      if (libQuery.trim()) params.q = libQuery.trim();
+      if (libFavOnly) params.favorites_only = "true";
+      return api.listLibrary(params);
+    },
     enabled: !!getToken(),
   });
 
@@ -710,34 +725,85 @@ export default function StudioWorkspacePage() {
             <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-base font-bold text-white">Thư Viện Beat & Sound Samples</h2>
-                <select
-                  value={libGenre}
-                  onChange={(e) => setLibGenre(e.target.value)}
-                  className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-white"
-                >
-                  <option value="">Tất cả thể loại</option>
-                  <option value="vinahouse">Vinahouse</option>
-                  <option value="viet_remix">Việt Remix</option>
-                  <option value="edm">EDM</option>
-                  <option value="house">House</option>
-                  <option value="techno">Techno</option>
-                  <option value="trance">Trance</option>
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={libQuery}
+                    onChange={(e) => setLibQuery(e.target.value)}
+                    placeholder="Tìm sample (kick, bass, 140...)"
+                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    onClick={() => setLibFavOnly((v) => !v)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs ${
+                      libFavOnly ? "border-studio-amber bg-studio-amber/15 text-studio-amber" : "border-studio-border text-slate-300"
+                    }`}
+                  >
+                    ★ Yêu thích
+                  </button>
+                  <select
+                    value={libGenre}
+                    onChange={(e) => setLibGenre(e.target.value)}
+                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-white"
+                  >
+                    <option value="">Tất cả thể loại</option>
+                    <option value="vinahouse">Vinahouse</option>
+                    <option value="viet_remix">Việt Remix</option>
+                    <option value="edm">EDM</option>
+                    <option value="house">House</option>
+                    <option value="techno">Techno</option>
+                    <option value="trance">Trance</option>
+                  </select>
+                  <label className="cursor-pointer rounded-lg border border-studio-cyan/50 bg-studio-cyan/10 px-3 py-1.5 text-xs font-semibold text-studio-cyan">
+                    + Upload Sample
+                    <input
+                      type="file"
+                      accept=".wav,.mp3,.flac,.ogg"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        await runAction("Đang tải sample lên thư viện...", async () => {
+                          const fd = new FormData();
+                          fd.append("file", file);
+                          fd.append("name", file.name.replace(/\.[^/.]+$/, ""));
+                          fd.append("genre", libGenre || "vinahouse");
+                          fd.append("bpm", String(genBpm));
+                          fd.append("musical_key", genKey);
+                          await api.uploadLibrarySample(fd);
+                          await refetchLibrary();
+                        });
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {(libraryData?.items || []).map((it: any) => (
-                  <div key={it.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 text-xs">
-                    <div className="flex items-center justify-between">
+                  <div key={it.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 text-xs space-y-2">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-white">{it.name}</span>
-                      <span className="rounded bg-studio-cyan/15 px-2 py-0.5 text-[10px] text-studio-cyan">{it.category}</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={async () => {
+                            await api.toggleLibraryFavorite(it.id);
+                            await refetchLibrary();
+                          }}
+                          className={`text-sm ${it.is_favorite ? "text-studio-amber" : "text-slate-500"}`}
+                          title="Yêu thích"
+                        >
+                          ★
+                        </button>
+                        <span className="rounded bg-studio-cyan/15 px-2 py-0.5 text-[10px] text-studio-cyan">{it.category}</span>
+                      </div>
                     </div>
-                    <div className="mt-1.5 flex gap-3 font-mono text-[11px] text-slate-400">
+                    <div className="flex gap-3 font-mono text-[11px] text-slate-400">
                       <span>{it.bpm} BPM</span>
                       <span>Key {it.musical_key}</span>
                       <span>{it.mood}</span>
                     </div>
+                    {it.stream_url && <audio controls src={it.stream_url} className="w-full h-8" />}
                     {it.license && (
-                      <div className="mt-1 text-[10px] text-emerald-400">
+                      <div className="text-[10px] text-emerald-400">
                         License: {it.license.name} ({it.license.spdx_id})
                       </div>
                     )}
@@ -769,8 +835,29 @@ export default function StudioWorkspacePage() {
                     <option value="trance">Trance</option>
                     <option value="future_bass">Future Bass</option>
                   </select>
-                  <input type="number" value={genBpm} onChange={(e) => setGenBpm(Number(e.target.value))} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" />
-                  <input value={genKey} onChange={(e) => setGenKey(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" />
+                  <input type="number" value={genBpm} onChange={(e) => setGenBpm(Number(e.target.value))} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" placeholder="BPM" />
+                  <input value={genKey} onChange={(e) => setGenKey(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" placeholder="Key" />
+                </div>
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-5 text-xs">
+                  <input type="number" value={genSeed} onChange={(e) => setGenSeed(e.target.value)} placeholder="Seed (tùy chọn)" className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-white" />
+                  <select value={genTimeSig} onChange={(e) => setGenTimeSig(e.target.value as any)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-white">
+                    <option value="4/4">Nhịp 4/4</option>
+                    <option value="3/4">Nhịp 3/4</option>
+                    <option value="6/8">Nhịp 6/8</option>
+                  </select>
+                  <select value={genQuantize} onChange={(e) => setGenQuantize(e.target.value as any)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-white">
+                    <option value="1/16">Quantize 1/16</option>
+                    <option value="1/8">Quantize 1/8</option>
+                    <option value="1/4">Quantize 1/4</option>
+                  </select>
+                  <label className="flex items-center gap-2 rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-slate-300">
+                    Swing
+                    <input type="number" min={0} max={0.5} step={0.05} value={genSwing} onChange={(e) => setGenSwing(Number(e.target.value))} className="w-16 bg-transparent font-mono text-white" />
+                  </label>
+                  <label className="flex items-center gap-2 rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-slate-300">
+                    Vel
+                    <input type="number" min={20} max={127} value={genVelocity} onChange={(e) => setGenVelocity(Number(e.target.value))} className="w-16 bg-transparent font-mono text-white" />
+                  </label>
                 </div>
                 <button
                   onClick={() =>
@@ -784,6 +871,12 @@ export default function StudioWorkspacePage() {
                         musical_key: genKey,
                         bars: 4,
                         render_audio: true,
+                        seed: genSeed.trim() ? Number(genSeed) : null,
+                        swing: genSwing,
+                        velocity: genVelocity,
+                        quantize: genQuantize,
+                        time_signature: genTimeSig,
+                        include_percussion: true,
                       });
                       await refetchGenerated();
                     })
@@ -799,7 +892,14 @@ export default function StudioWorkspacePage() {
                   <div key={g.id} className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-white">{g.name}</span>
-                      <span className="font-mono text-slate-400">{g.asset_type} • {g.bpm} BPM</span>
+                      <div className="flex items-center gap-3 font-mono text-slate-400">
+                        <span>{g.asset_type} • {g.bpm} BPM • {g.midi_data?.time_signature || "4/4"}</span>
+                        {g.midi_url && (
+                          <a href={g.midi_url} target="_blank" rel="noreferrer" className="text-studio-cyan hover:underline">
+                            Tải .MID
+                          </a>
+                        )}
+                      </div>
                     </div>
                     <audio controls src={g.stream_url} className="w-full h-9" />
                   </div>
@@ -1081,15 +1181,26 @@ export default function StudioWorkspacePage() {
           {activeTab === "export" && (
             <div className="space-y-4">
               <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
-                <h2 className="text-base font-bold text-white">Smart Export Center (MP3 320kbps / WAV 16-24bit)</h2>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  <select value={exportFormat} onChange={(e) => setExportFormat(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                <h2 className="text-base font-bold text-white">Smart Export Center (MP3 320kbps / WAV / FLAC)</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-5">
+                  <select
+                    value={exportFormat}
+                    onChange={(e) => {
+                      const fmt = e.target.value;
+                      setExportFormat(fmt);
+                      setExportQuality(fmt === "mp3" ? "320kbps" : fmt === "flac" ? "lossless" : "24bit");
+                    }}
+                    className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                  >
                     <option value="mp3">MP3</option>
                     <option value="wav">WAV</option>
+                    <option value="flac">FLAC (Lossless)</option>
                   </select>
                   <select value={exportQuality} onChange={(e) => setExportQuality(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
                     {exportFormat === "mp3" ? (
                       <option value="320kbps">320 kbps</option>
+                    ) : exportFormat === "flac" ? (
+                      <option value="lossless">Lossless FLAC</option>
                     ) : (
                       <>
                         <option value="16bit">16-bit PCM</option>
@@ -1097,6 +1208,14 @@ export default function StudioWorkspacePage() {
                       </>
                     )}
                   </select>
+                  <select value={exportChannels} onChange={(e) => setExportChannels(e.target.value as "stereo" | "mono")} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="stereo">Stereo</option>
+                    <option value="mono">Mono</option>
+                  </select>
+                  <label className="flex items-center gap-2 rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-slate-300">
+                    <input type="checkbox" checked={exportBypass} onChange={(e) => setExportBypass(e.target.checked)} />
+                    Bypass Master
+                  </label>
                   <button
                     disabled={!activeRemixId && !activeTrackId}
                     onClick={() =>
@@ -1108,7 +1227,10 @@ export default function StudioWorkspacePage() {
                           format: exportFormat,
                           quality: exportQuality,
                           sample_rate: 44100,
-                          normalize: true,
+                          channels: exportChannels,
+                          normalize: !exportBypass,
+                          mastering_preset: masterPreset,
+                          bypass_mastering: exportBypass,
                         });
                         await refetchExports();
                       })

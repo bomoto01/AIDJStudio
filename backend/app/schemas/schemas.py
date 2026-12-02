@@ -58,6 +58,12 @@ class GenerateMusicRequest(BaseModel):
     musical_key: str = "Am"
     bars: int = Field(default=4, ge=1, le=32)
     render_audio: bool = True
+    seed: int | None = Field(default=None, ge=0, le=2147483647)
+    swing: float = Field(default=0.0, ge=0.0, le=0.5)
+    velocity: int = Field(default=105, ge=20, le=127)
+    quantize: Literal["1/4", "1/8", "1/16"] = "1/16"
+    time_signature: Literal["4/4", "3/4", "6/8"] = "4/4"
+    include_percussion: bool = True
 
 
 class RemixCreateRequest(BaseModel):
@@ -72,6 +78,12 @@ class RemixCreateRequest(BaseModel):
     vocal_mode: Literal["keep_vocal", "chop_vocal", "instrumental"] = "keep_vocal"
     melody_mode: Literal["ai_lead", "supersaw", "pluck", "original"] = "ai_lead"
     arrangement: list[dict[str, Any]] | None = None
+
+
+class ArrangementUpdateRequest(BaseModel):
+    sections: list[dict[str, Any]]
+    create_new_version: bool = False
+    new_version_name: str | None = None
 
 
 class MasteringRequest(BaseModel):
@@ -91,11 +103,13 @@ class ExportRequest(BaseModel):
     project_id: str
     remix_version_id: str | None = None
     source_track_id: str | None = None
-    format: Literal["mp3", "wav"] = "mp3"
-    quality: Literal["320kbps", "16bit", "24bit"] = "320kbps"
+    format: Literal["mp3", "wav", "flac"] = "mp3"
+    quality: Literal["320kbps", "16bit", "24bit", "lossless"] = "320kbps"
     sample_rate: Literal[44100, 48000] = 44100
+    channels: Literal["stereo", "mono"] = "stereo"
     normalize: bool = True
-    mastering_preset: str = "club_loud"
+    mastering_preset: str = "club"
+    bypass_mastering: bool = False
     title_metadata: str = ""
     artist_metadata: str = "AI DJ STUDIO"
 

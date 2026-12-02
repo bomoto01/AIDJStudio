@@ -124,6 +124,9 @@ export const api = {
     request<any>("/api/generator/generate", { method: "POST", body: JSON.stringify(payload) }),
 
   listRemixes: (projectId: string) => request<{ items: any[] }>(`/api/remix/project/${projectId}`),
+  getArrangementTemplates: () => request<{ templates: Record<string, any[]> }>("/api/remix/arrangement-templates"),
+  updateRemixArrangement: (remixId: string, payload: Record<string, any>) =>
+    request<any>(`/api/remix/${remixId}/arrangement`, { method: "PUT", body: JSON.stringify(payload) }),
   createRemix: (payload: Record<string, any>) =>
     request<any>("/api/remix/create", { method: "POST", body: JSON.stringify(payload) }),
   autoRemix: (project_id: string, source_track_id: string, preferred_genre?: string) =>
@@ -143,12 +146,19 @@ export const api = {
       body: JSON.stringify({ project_id, target_track_id, reference_profile_id, name }),
     }),
 
+  toggleLibraryFavorite: (itemId: string) =>
+    request<{ id: string; is_favorite: boolean }>(`/api/library/${itemId}/favorite`, { method: "POST" }),
+  uploadLibrarySample: (formData: FormData) =>
+    request<any>("/api/library/upload", { method: "POST", body: formData }),
+
   evaluateMastering: (payload: Record<string, any>) =>
     request<any>("/api/mastering/evaluate", { method: "POST", body: JSON.stringify(payload) }),
 
   listExports: (projectId: string) => request<{ items: any[] }>(`/api/export/project/${projectId}`),
   exportAudio: (payload: Record<string, any>) =>
     request<any>("/api/export", { method: "POST", body: JSON.stringify(payload) }),
+  exportAudioAsync: (payload: Record<string, any>) =>
+    request<any>("/api/export/async", { method: "POST", body: JSON.stringify(payload) }),
 
   assistantHistory: (projectId: string, limit = 50, offset = 0) =>
     request<{ conversation_id: string | null; total: number; items: any[] }>(

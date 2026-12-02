@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.exceptions import ProcessingError, StudioError, ValidationError
 from app.core.logging import logger
-from app.models.entities import AudioJob, ExportFile, SourceTrack, WorkerHeartbeat, utcnow
+from app.models.entities import AudioJob, ExportFile, RemixVersion, SourceTrack, WorkerHeartbeat, utcnow
+from app.services.audio_engine import run_ffmpeg_master_and_export
 from app.services.audio_provider import DefaultAudioProcessingProvider
 from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
@@ -155,6 +156,100 @@ def process_claimed_job(
                 job.completed_at = utcnow()
                 db.commit()
                 return
+
+        elif job.job_type == "export":
+            existing_export = (
+                db.query(ExportFile)
+                .filter(ExportFile.project_id == job.project_id, ExportFile.mastering_preset == f"export_job:{job.id}")
+                .first()
+            )
+            if existing_export:
+                url = storage.get_signed_url(existing_export.storage_key)
+                job.result = {
+                    "export_id": existing_export.id,
+                    "filename": existing_export.filename,
+                    "format": existing_export.format,
+                    "file_size_bytes": existing_export.file_size_bytes,
+                    "duration_seconds": existing_export.duration_seconds,
+                    "download_url": url,
+                }
+            else:
+                src_key = None
+                default_title = "AI DJ STUDIO Export"
+                if payload.get("remix_version_id"):
+                    rv = db.query(RemixVersion).filter(RemixVersion.id == payload["remix_version_id"]).first()
+                    if not rv or not rv.output_storage_key:
+                        raise ValidationError("Không tìm thấy bản Remix để export.")
+                    src_key = rv.output_storage_key
+                    default_title = rv.name
+                elif payload.get("source_track_id"):
+                    tr = db.query(SourceTrack).filter(SourceTrack.id == payload["source_track_id"]).first()
+                    if not tr:
+                        raise ValidationError("Không tìm thấy Source Track để export.")
+                    src_key = tr.storage_key
+                    default_title = tr.original_filename
+                else:
+                    raise ValidationError("Thiếu remix_version_id hoặc source_track_id.")
+
+                in_path = storage.ensure_local_copy(src_key)
+                export_id = str(uuid.uuid4())
+                out_fmt = str(payload.get("format", "mp3"))
+                filename = f"aidjstudio_{export_id[:8]}.{out_fmt}"
+                out_key = f"exports/{job.project_id}/{filename}"
+                out_path = storage.local_path_for(out_key)
+
+                job.current_stage = "mastering_export"
+                job.progress = 55
+                db.commit()
+
+                meta = run_ffmpeg_master_and_export(
+                    input_path=in_path,
+                    output_path=out_path,
+                    out_format=out_fmt,
+                    quality=str(payload.get("quality", "320kbps")),
+                    sample_rate=int(payload.get("sample_rate", 44100)),
+                    normalize=bool(payload.get("normalize", True)),
+                    title=str(payload.get("title_metadata") or default_title),
+                    artist=str(payload.get("artist_metadata") or "AI DJ STUDIO"),
+                    channels=str(payload.get("channels", "stereo")),
+                    mastering_preset=str(payload.get("mastering_preset", "club")),
+                    bypass_mastering=bool(payload.get("bypass_mastering", False)),
+                )
+                res_id = quota_guard.reserve(meta["file_size_bytes"])
+                try:
+                    storage.save_file(out_key, out_path, f"audio/{out_fmt}")
+                finally:
+                    quota_guard.release(res_id)
+
+                ef = ExportFile(
+                    id=export_id,
+                    project_id=job.project_id,
+                    remix_version_id=payload.get("remix_version_id"),
+                    filename=filename,
+                    format=out_fmt,
+                    quality=str(payload.get("quality", "320kbps")),
+                    sample_rate=int(payload.get("sample_rate", 44100)),
+                    normalized=bool(payload.get("normalize", True)),
+                    mastering_preset=f"export_job:{job.id}",
+                    storage_key=out_key,
+                    file_size_bytes=meta["file_size_bytes"],
+                    duration_seconds=meta["duration_seconds"],
+                )
+                db.add(ef)
+                db.flush()
+                url = storage.get_signed_url(out_key)
+                job.result = {
+                    "export_id": ef.id,
+                    "filename": ef.filename,
+                    "format": ef.format,
+                    "file_size_bytes": ef.file_size_bytes,
+                    "duration_seconds": ef.duration_seconds,
+                    "peak_dbfs": meta.get("peak_dbfs"),
+                    "rms_dbfs": meta.get("rms_dbfs"),
+                    "approx_lufs": meta.get("approx_lufs"),
+                    "clipping_detected": meta.get("clipping_detected"),
+                    "download_url": url,
+                }
 
         elif job.job_type == "multitrack_render":
             tracks_cfg = payload.get("tracks") or []

@@ -11,11 +11,12 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models.entities import Project, ProjectVersion, RemixVersion
+from app.models.entities import AudioAnalysis, AudioJob, Project, ProjectVersion, RemixVersion, SourceTrack
 from app.services.audio_engine import GENRE_PRESETS
 
 ALLOWED_ACTIONS = {
     "update_bpm",
+    "update_key",
     "update_genre",
     "set_vocal_mode",
     "add_arrangement_section",
@@ -23,6 +24,9 @@ ALLOWED_ACTIONS = {
     "add_lead_synth",
     "enhance_drop",
     "create_remix_version",
+    "generate_midi",
+    "apply_mix_preset",
+    "export_project",
 }
 
 GENRE_ALIASES = {
@@ -40,14 +44,33 @@ GENRE_ALIASES = {
 }
 
 
-def _call_gemini_structured(prompt: str, project: Project, api_key: str) -> dict[str, Any] | None:
+def _build_project_context(db: Session | None, project: Project) -> str:
+    if db is None:
+        return f"genre={project.genre}, bpm={project.target_bpm}, key={project.target_key}"
+    tracks_cnt = db.query(SourceTrack).filter(SourceTrack.project_id == project.id).count()
+    remixes_cnt = db.query(RemixVersion).filter(RemixVersion.project_id == project.id).count()
+    jobs_cnt = db.query(AudioJob).filter(AudioJob.project_id == project.id, AudioJob.status.in_(["queued", "running"])).count()
+    latest_track = db.query(SourceTrack).filter(SourceTrack.project_id == project.id).order_by(SourceTrack.created_at.desc()).first()
+    analysis_str = "chưa phân tích"
+    if latest_track:
+        ana = db.query(AudioAnalysis).filter(AudioAnalysis.source_track_id == latest_track.id).first()
+        if ana:
+            analysis_str = f"detected_bpm={ana.bpm}, detected_key={ana.musical_key}, duration={ana.duration_seconds}s"
+    return (
+        f"genre={project.genre}, target_bpm={project.target_bpm}, target_key={project.target_key}, "
+        f"tracks={tracks_cnt}, remixes={remixes_cnt}, active_jobs={jobs_cnt}, analysis=({analysis_str})"
+    )
+
+
+def _call_gemini_structured(prompt: str, project: Project, api_key: str, context_str: str = "") -> dict[str, Any] | None:
     """Call Gemini REST API from backend only using x-goog-api-key header with retry on 429/500/503."""
+    proj_ctx = context_str or f"genre={project.genre}, bpm={project.target_bpm}, key={project.target_key}"
     sys_prompt = (
         "Bạn là AI Producer Assistant cho AI DJ STUDIO. "
         "Chuyển câu lệnh tiếng Việt thành JSON hợp lệ gồm `reply` (tiếng Việt) và `actions` (mảng). "
         f"Chỉ dùng các action type trong: {sorted(ALLOWED_ACTIONS)}. "
         f"Thể loại hợp lệ: {list(GENRE_PRESETS.keys())}. "
-        f"Dự án hiện tại: genre={project.genre}, bpm={project.target_bpm}, key={project.target_key}."
+        f"Ngữ cảnh dự án hiện tại: {proj_ctx}."
     )
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
@@ -96,7 +119,7 @@ def _call_gemini_structured(prompt: str, project: Project, api_key: str) -> dict
                     "reply": reply_text or "Không tìm thấy hành động hợp lệ trong yêu cầu.",
                     "actions": valid_actions,
                     "requires_confirmation": any(
-                        a["type"] in {"create_remix_version", "update_genre"} for a in valid_actions
+                        a["type"] in {"create_remix_version", "update_genre", "export_project"} for a in valid_actions
                     ),
                     "llm_provider": "Gemini 3.8 Flash + Validator",
                 }
@@ -109,7 +132,7 @@ def _call_gemini_structured(prompt: str, project: Project, api_key: str) -> dict
     return None
 
 
-def interpret_vietnamese_prompt(prompt: str, project: Project) -> dict[str, Any]:
+def interpret_vietnamese_prompt(prompt: str, project: Project, db: Session | None = None) -> dict[str, Any]:
     """Parse Vietnamese producer prompt into validated structured actions."""
     text = prompt.lower().strip()
     actions: list[dict[str, Any]] = []
@@ -172,11 +195,39 @@ def interpret_vietnamese_prompt(prompt: str, project: Project) -> dict[str, Any]
         })
         explanations.append("Khởi tạo thêm một phiên bản Remix mới.")
 
-    requires_confirmation = any(a["type"] in {"create_remix_version", "update_genre"} for a in actions)
+    # 9. Key / Tone nhạc: e.g. "đổi key sang Gm", "tone Am"
+    key_match = re.search(r"(?:key|tone|tông)\s*(?:sang|thành|=|:)?\s*([a-g][#b]?m?)", text, re.IGNORECASE)
+    if key_match:
+        k = key_match.group(1).capitalize()
+        actions.append({"type": "update_key", "params": {"musical_key": k}})
+        explanations.append(f"Chuyển tông nhạc (Key) dự án sang {k}.")
+
+    # 10. MIDI / Beat generation: e.g. "tạo drum pattern", "tạo midi bassline"
+    if "drum" in text or "tạo beat" in text or "tạo midi" in text or "bassline" in text:
+        g_type = "bassline" if "bassline" in text else ("drum_pattern" if "drum" in text else "full_beat")
+        actions.append({"type": "generate_midi", "params": {"gen_type": g_type, "bars": 4}})
+        explanations.append(f"Tạo pattern MIDI ({g_type}, 4 bars) theo BPM {int(project.target_bpm)}.")
+
+    # 11. Mastering / Mix preset: e.g. "mastering club", "chuẩn streaming"
+    if "master" in text or "preset" in text or "chuẩn club" in text or "streaming" in text:
+        preset = "streaming" if "streaming" in text else ("dj_mix" if "dj" in text else "club")
+        actions.append({"type": "apply_mix_preset", "params": {"preset": preset}})
+        explanations.append(f"Áp dụng cấu hình Mastering preset '{preset}'.")
+
+    # 12. Export: e.g. "xuất file flac", "export wav"
+    if "xuất file" in text or "export" in text:
+        fmt = "flac" if "flac" in text else ("wav" if "wav" in text else "mp3")
+        actions.append({"type": "export_project", "params": {"format": fmt}})
+        explanations.append(f"Chuẩn bị xuất bản nhạc định dạng {fmt.upper()}.")
+
+    requires_confirmation = any(
+        a["type"] in {"create_remix_version", "update_genre", "export_project"} for a in actions
+    )
     settings = get_settings()
 
     if not actions and settings.gemini_api_key:
-        gem_res = _call_gemini_structured(prompt, project, settings.gemini_api_key)
+        ctx_str = _build_project_context(db, project)
+        gem_res = _call_gemini_structured(prompt, project, settings.gemini_api_key, context_str=ctx_str)
         if gem_res is not None:
             return gem_res
 
@@ -218,11 +269,16 @@ def validate_and_execute_actions(
         if act_type not in ALLOWED_ACTIONS:
             raise ValueError(f"Hành động không được phép: {act_type}")
 
-        if act_type == "update_bpm":
+        elif act_type == "update_bpm":
             bpm = float(params["bpm"])
             if not (60.0 <= bpm <= 200.0):
                 raise ValueError("BPM phải nằm trong khoảng 60 - 200.")
             project.target_bpm = bpm
+            applied.append(act)
+
+        elif act_type == "update_key":
+            m_key = str(params.get("musical_key", "Am")).strip()[:16]
+            project.target_key = m_key
             applied.append(act)
 
         elif act_type == "update_genre":
@@ -273,6 +329,34 @@ def validate_and_execute_actions(
                 melody_mode=str(editor_state.get("melody_mode", "ai_lead")),
             )
             db.add(rv)
+            applied.append(act)
+
+        elif act_type == "generate_midi":
+            editor_state["last_midi_request"] = {
+                "gen_type": str(params.get("gen_type", "full_beat")),
+                "bars": max(1, min(16, int(params.get("bars", 4)))),
+                "bpm": project.target_bpm,
+                "musical_key": project.target_key,
+            }
+            applied.append(act)
+
+        elif act_type == "apply_mix_preset":
+            preset_name = str(params.get("preset", "club"))
+            preset_map = {
+                "streaming": {"target_lufs": -14.0, "eq_low_db": 0.5, "eq_mid_db": 0.0, "eq_high_db": 0.5},
+                "club": {"target_lufs": -8.5, "eq_low_db": 2.0, "eq_mid_db": 0.0, "eq_high_db": 1.2},
+                "dj_mix": {"target_lufs": -10.5, "eq_low_db": 1.2, "eq_mid_db": -0.5, "eq_high_db": 1.0},
+                "hq_wav": {"target_lufs": -11.0, "eq_low_db": 0.0, "eq_mid_db": 0.0, "eq_high_db": 0.0},
+            }
+            chosen = preset_map.get(preset_name, preset_map["club"])
+            mixer_state["mastering_preset"] = preset_name
+            mixer_state.update(chosen)
+            applied.append(act)
+
+        elif act_type == "export_project":
+            editor_state["pending_export"] = {
+                "format": str(params.get("format", "mp3")),
+            }
             applied.append(act)
 
     project.editor_state = editor_state
