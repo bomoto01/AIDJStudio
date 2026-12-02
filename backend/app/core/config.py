@@ -171,6 +171,23 @@ class Settings(BaseSettings):
         }
 
 
+    def validate_production_config(self) -> list[str]:
+        """Validate required configuration on startup; returns list of security/config warnings."""
+        warnings: list[str] = []
+        if self.jwt_secret.startswith("dev-only-"):
+            warnings.append("JWT_SECRET đang dùng giá trị mặc định dev.")
+        if self.owner_password == "aidjstudio2026":
+            warnings.append("OWNER_PASSWORD đang dùng mật khẩu mặc định dev.")
+        if self.app_env.lower() == "production":
+            if warnings:
+                raise RuntimeError("Cấu hình production không an toàn: " + "; ".join(warnings))
+            if "sqlite" in self.active_database_url.lower():
+                raise RuntimeError("Không thể dùng SQLite trong môi trường production.")
+            if self.storage_provider != "local" and not self.cloud_storage_configured:
+                raise RuntimeError("STORAGE_PROVIDER cloud được bật nhưng thiếu credentials.")
+        return warnings
+
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

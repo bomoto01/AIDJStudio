@@ -26,6 +26,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings.validate_production_config()
     if is_sqlite:
         Base.metadata.create_all(bind=engine)
     yield
