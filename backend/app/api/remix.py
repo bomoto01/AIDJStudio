@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import require_owner
 from app.models.entities import (
+    AppSetting,
     ArrangementSection,
     AudioAnalysis,
     Project,
@@ -18,8 +19,13 @@ from app.models.entities import (
     Stem,
     UsageLog,
 )
-from app.schemas.schemas import RemixCreateRequest
-from app.services.audio_engine import render_remix_audio
+from app.schemas.schemas import (
+    ApplyReferenceRequest,
+    AutoRemixRequest,
+    LearnReferenceRequest,
+    RemixCreateRequest,
+)
+from app.services.audio_engine import analyze_audio_file, render_remix_audio
 from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/remix", tags=["AI Remix Producer"])
@@ -223,3 +229,167 @@ def create_and_render_remix(
     db.commit()
     db.refresh(rv)
     return _serialize_remix(rv, storage)
+
+
+@router.post("/auto-remix", status_code=201)
+def auto_remix_single_track(
+    body: AutoRemixRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """1-Click AI Auto-Remix: Analyze a single song and automatically produce a full DJ Remix."""
+    project = db.query(Project).filter(Project.id == body.project_id).first()
+    src = db.query(SourceTrack).filter(SourceTrack.id == body.source_track_id).first()
+    if not project or not src:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án hoặc bài hát nguồn.")
+
+    storage = StorageService()
+    local_src = storage.ensure_local_copy(src.storage_key)
+
+    # Analyze if not already analyzed
+    analysis = (
+        db.query(AudioAnalysis)
+        .filter(AudioAnalysis.track_id == src.id)
+        .order_by(AudioAnalysis.created_at.desc())
+        .first()
+    )
+    if analysis:
+        src_bpm = analysis.bpm
+        src_key = analysis.musical_key
+        src_energy = analysis.energy
+    else:
+        res = analyze_audio_file(local_src)
+        src_bpm = res["bpm"]
+        src_key = res["musical_key"]
+        src_energy = res["energy"]
+
+    # Infer best DJ genre & target BPM
+    if body.preferred_genre:
+        genre = body.preferred_genre
+    elif src_bpm >= 135:
+        genre = "vinahouse"
+    elif src_bpm >= 127:
+        genre = "viet_remix"
+    elif src_energy >= 0.7:
+        genre = "edm"
+    else:
+        genre = "house"
+
+    target_bpm_map = {
+        "vinahouse": 140.0,
+        "viet_remix": 134.0,
+        "edm": 128.0,
+        "house": 124.0,
+        "techno": 136.0,
+        "trance": 138.0,
+    }
+    target_bpm = target_bpm_map.get(genre, max(124.0, min(145.0, src_bpm)))
+    target_dur = min(48.0, max(16.0, src.duration_seconds or 32.0))
+
+    req = RemixCreateRequest(
+        project_id=body.project_id,
+        source_track_id=src.id,
+        name=f"AI Auto-Remix ({genre.upper()}) - {src.title}",
+        genre=genre,
+        bpm=target_bpm,
+        musical_key=src_key,
+        energy=min(0.95, max(0.75, src_energy + 0.15)),
+        target_duration_seconds=target_dur,
+        vocal_mode="keep_vocal",
+        melody_mode="ai_lead",
+    )
+    return create_and_render_remix(req, owner_email, db)
+
+
+def _get_saved_profiles(db: Session) -> list[dict]:
+    row = db.query(AppSetting).filter(AppSetting.key == "reference_style_profiles").first()
+    if not row or not isinstance(row.value, dict):
+        return []
+    return list(row.value.get("profiles") or [])
+
+
+@router.get("/reference-profiles")
+def list_reference_profiles(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    return {"items": _get_saved_profiles(db)}
+
+
+@router.post("/learn-reference", status_code=201)
+def learn_reference_remix_style(
+    body: LearnReferenceRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Analyze a pre-remixed reference track to extract its Remix DNA (BPM, Key, Energy, Structure)."""
+    track = db.query(SourceTrack).filter(SourceTrack.id == body.track_id).first()
+    if not track:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài remix mẫu.")
+
+    storage = StorageService()
+    local_file = storage.ensure_local_copy(track.storage_key)
+    res = analyze_audio_file(local_file)
+
+    inferred_genre = "vinahouse" if res["bpm"] >= 136 else ("viet_remix" if res["bpm"] >= 130 else "edm")
+    arrangement = []
+    for seg in res["segments"]:
+        dur_s = max(4.0, seg["end_time"] - seg["start_time"])
+        bars = max(4, min(16, int(round(dur_s * res["bpm"] / 240.0 / 4.0) * 4) or 8))
+        sec_type = "Drop 1" if seg["label"] in ("Drop", "Chorus") else ("Build-up" if seg["label"] == "Pre-Chorus" else seg["label"])
+        arrangement.append({"section_type": sec_type, "bars": bars, "energy": seg["energy_level"]})
+
+    profile = {
+        "id": str(uuid.uuid4()),
+        "name": body.profile_name,
+        "source_track_title": track.title,
+        "genre": inferred_genre,
+        "bpm": res["bpm"],
+        "musical_key": res["musical_key"],
+        "energy": res["energy"],
+        "mood": res["mood"],
+        "loudness_lufs": res["loudness_lufs"],
+        "arrangement": arrangement or DEFAULT_ARRANGEMENT,
+    }
+
+    profiles = _get_saved_profiles(db)
+    profiles.insert(0, profile)
+    row = db.query(AppSetting).filter(AppSetting.key == "reference_style_profiles").first()
+    if row:
+        row.value = {"profiles": profiles[:20]}
+    else:
+        db.add(AppSetting(key="reference_style_profiles", value={"profiles": profiles[:20]}))
+    db.commit()
+    return profile
+
+
+@router.post("/apply-reference", status_code=201)
+def apply_reference_remix_style(
+    body: ApplyReferenceRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Apply a learned Reference Remix DNA Profile to a new target song."""
+    profiles = _get_saved_profiles(db)
+    profile = next((p for p in profiles if p["id"] == body.reference_profile_id), None)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Không tìm thấy Style Reference đã học.")
+
+    target = db.query(SourceTrack).filter(SourceTrack.id == body.target_track_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài hát mới để phối.")
+
+    req = RemixCreateRequest(
+        project_id=body.project_id,
+        source_track_id=target.id,
+        name=body.name.strip() or f"{target.title} (Style: {profile['name']})",
+        genre=profile["genre"],
+        bpm=float(profile["bpm"]),
+        musical_key=profile["musical_key"],
+        energy=float(profile["energy"]),
+        target_duration_seconds=min(48.0, max(16.0, target.duration_seconds or 32.0)),
+        vocal_mode="keep_vocal",
+        melody_mode="ai_lead",
+        arrangement=profile.get("arrangement") or DEFAULT_ARRANGEMENT,
+    )
+    return create_and_render_remix(req, owner_email, db)

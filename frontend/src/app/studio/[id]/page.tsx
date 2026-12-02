@@ -75,6 +75,8 @@ export default function StudioWorkspacePage() {
   const [exportFormat, setExportFormat] = useState("mp3");
   const [exportQuality, setExportQuality] = useState("320kbps");
   const [libGenre, setLibGenre] = useState("");
+  const [refProfileName, setRefProfileName] = useState("");
+  const [selectedRefProfileId, setSelectedRefProfileId] = useState("");
 
   useEffect(() => {
     if (!getToken()) router.push("/login");
@@ -123,6 +125,12 @@ export default function StudioWorkspacePage() {
     queryKey: ["remixes", projectId],
     queryFn: () => api.listRemixes(projectId),
     enabled: !!projectId && !!getToken(),
+  });
+
+  const { data: refProfilesData, refetch: refetchRefProfiles } = useQuery({
+    queryKey: ["reference-profiles"],
+    queryFn: () => api.listReferenceProfiles(),
+    enabled: !!getToken(),
   });
 
   const { data: exportsData, refetch: refetchExports } = useQuery({
@@ -174,10 +182,28 @@ export default function StudioWorkspacePage() {
   };
 
   const mixerSources = [
-    ...tracks.map((t: any) => ({ id: t.id, label: `[Gốc] ${t.title}`, url: t.stream_url, bpm: project?.target_bpm })),
+    ...tracks.map((t: any) => ({
+      id: t.id,
+      label: `[Gốc] ${t.title}`,
+      url: t.stream_url,
+      bpm: project?.target_bpm,
+      musicalKey: project?.target_key,
+      genre: t.format,
+      durationSeconds: t.duration_seconds,
+      peaks: t.waveform_peaks || [],
+    })),
     ...remixes
       .filter((r: any) => r.stream_url)
-      .map((r: any) => ({ id: r.id, label: `[Remix] ${r.name}`, url: r.stream_url, bpm: r.bpm })),
+      .map((r: any) => ({
+        id: r.id,
+        label: `[Remix] ${r.name}`,
+        url: r.stream_url,
+        bpm: r.bpm,
+        musicalKey: r.musical_key,
+        genre: r.genre,
+        durationSeconds: r.output_duration_seconds,
+        peaks: r.waveform_peaks || [],
+      })),
   ];
 
   return (
@@ -677,8 +703,91 @@ export default function StudioWorkspacePage() {
 
           {activeTab === "remix" && (
             <div className="space-y-4">
+              {/* 1-CLICK AI AUTO REMIX + REFERENCE STYLE LEARNING */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="rounded-xl border border-studio-cyan/40 bg-studio-panel p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-studio-cyan">
+                    <Sparkles className="h-4 w-4" /> AI Tự Phối Remix (Chỉ Cần 1 Bài Hát)
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    AI tự động phân tích BPM, Key, Energy của bài hát đang chọn và tự phối thành bản DJ Remix hoàn chỉnh.
+                  </p>
+                  <button
+                    disabled={!activeTrackId}
+                    onClick={() =>
+                      runAction("AI đang tự phân tích & phối Remix từ 1 bài hát...", async () => {
+                        if (!activeTrackId) return;
+                        const rv = await api.autoRemix(projectId, activeTrackId);
+                        setSelectedRemixId(rv.id);
+                        await refetchRemixes();
+                      })
+                    }
+                    className="w-full rounded-lg bg-gradient-to-r from-studio-cyan to-studio-violet px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    1-Click AI Auto-Remix Bài Đang Chọn
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-studio-violet/40 bg-studio-panel p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-studio-violet">
+                    <Wand2 className="h-4 w-4" /> Học Style Từ Bản Remix Mẫu → Phối Bài Mới
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={refProfileName}
+                      onChange={(e) => setRefProfileName(e.target.value)}
+                      placeholder="Tên Style (VD: Vinahouse Club Mẫu)"
+                      className="flex-1 rounded border border-studio-border bg-[#0b0f18] px-2.5 py-1.5 text-xs text-white"
+                    />
+                    <button
+                      disabled={!activeTrackId || !refProfileName.trim()}
+                      onClick={() =>
+                        runAction("Đang trích xuất DNA từ bản remix mẫu...", async () => {
+                          if (!activeTrackId) return;
+                          const prof = await api.learnReference(projectId, activeTrackId, refProfileName.trim());
+                          setSelectedRefProfileId(prof.id);
+                          setRefProfileName("");
+                          await refetchRefProfiles();
+                        })
+                      }
+                      className="rounded bg-studio-violet px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                    >
+                      Học Từ Bài Đang Chọn
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <select
+                      value={selectedRefProfileId}
+                      onChange={(e) => setSelectedRefProfileId(e.target.value)}
+                      className="flex-1 rounded border border-studio-border bg-[#0b0f18] px-2.5 py-1.5 text-xs text-white"
+                    >
+                      <option value="">-- Chọn Style Reference Đã Học --</option>
+                      {(refProfilesData?.items || []).map((p: any) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.genre.toUpperCase()} • {p.bpm} BPM • {p.musical_key})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      disabled={!activeTrackId || !selectedRefProfileId}
+                      onClick={() =>
+                        runAction("Đang phát triển bản phối mới theo Style Reference...", async () => {
+                          if (!activeTrackId || !selectedRefProfileId) return;
+                          const rv = await api.applyReference(projectId, activeTrackId, selectedRefProfileId);
+                          setSelectedRemixId(rv.id);
+                          await refetchRemixes();
+                        })
+                      }
+                      className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                    >
+                      Phối Bài Mới Theo Style Này
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
-                <h2 className="text-base font-bold text-white">AI Remix Producer & Arrangement Generator</h2>
+                <h2 className="text-base font-bold text-white">AI Remix Producer & Arrangement Generator (Tùy Chỉnh)</h2>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                   <input
                     value={remixName}
@@ -799,7 +908,15 @@ export default function StudioWorkspacePage() {
             />
           )}
 
-          {activeTab === "mixer" && <DjMixerPanel sources={mixerSources} />}
+          {activeTab === "mixer" && (
+            <DjMixerPanel
+              projectId={projectId}
+              sources={mixerSources}
+              onTrackImported={async () => {
+                await refetchTracks();
+              }}
+            />
+          )}
 
           {activeTab === "mastering" && (
             <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">

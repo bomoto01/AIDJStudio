@@ -7,23 +7,26 @@
 }
 
 body {
-  background-color: #090b10;
-  color: #e2e8f0;
+  background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.22), transparent 42%),
+    radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.20), transparent 45%),
+    radial-gradient(circle at 50% 95%, rgba(244, 114, 182, 0.14), transparent 50%),
+    #0b0718;
+  color: #f8fafc;
   font-family: Inter, system-ui, -apple-system, sans-serif;
 }
 
-/* Custom studio scrollbars */
+/* SynthWave Pink Studio scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #090b10;
+  background: #0b0718;
 }
 ::-webkit-scrollbar-thumb {
-  background: #252e42;
+  background: #4c2a6a;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3b4966;
+  background: #ec4899;
 }

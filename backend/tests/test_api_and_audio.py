@@ -286,3 +286,36 @@ def test_full_e2e_audio_production_pipeline():
         )
         assert rm_stem_resp.status_code == 201
         assert rm_stem_resp.json()["output_duration_seconds"] >= 7.5
+
+        # 13. 1-Click Auto-Remix, Reference Remix Learning & Compatible Mix Finder
+        auto_resp = client.post(
+            "/api/remix/auto-remix",
+            headers=headers,
+            json={"project_id": project_id, "source_track_id": track_id},
+        )
+        assert auto_resp.status_code == 201
+        assert auto_resp.json()["output_duration_seconds"] >= 7.5
+
+        learn_resp = client.post(
+            "/api/remix/learn-reference",
+            headers=headers,
+            json={"project_id": project_id, "track_id": track_id, "profile_name": "Test Reference DNA"},
+        )
+        assert learn_resp.status_code == 201
+        prof_id = learn_resp.json()["id"]
+
+        apply_resp = client.post(
+            "/api/remix/apply-reference",
+            headers=headers,
+            json={"project_id": project_id, "target_track_id": track_id, "reference_profile_id": prof_id},
+        )
+        assert apply_resp.status_code == 201
+        assert apply_resp.json()["output_duration_seconds"] >= 7.5
+
+        compat_resp = client.post(
+            "/api/tracks/find-compatible",
+            headers=headers,
+            json={"bpm": 140.0, "musical_key": "Am", "query": ""},
+        )
+        assert compat_resp.status_code == 200
+        assert compat_resp.json()["target_camelot"] == "8A"

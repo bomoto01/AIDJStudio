@@ -93,6 +93,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ project_id: projectId, url, title }),
     }),
+  findCompatibleTracks: (bpm: number, musical_key: string, query = "") =>
+    request<{ target_bpm: number; target_key: string; target_camelot: string; items: any[] }>("/api/tracks/find-compatible", {
+      method: "POST",
+      body: JSON.stringify({ bpm, musical_key, query }),
+    }),
   deleteTrack: (trackId: string) => request<any>(`/api/tracks/${trackId}`, { method: "DELETE" }),
 
   analyzeTrack: (trackId: string) => request<any>(`/api/analysis/analyze/${trackId}`, { method: "POST" }),
@@ -115,6 +120,22 @@ export const api = {
   listRemixes: (projectId: string) => request<{ items: any[] }>(`/api/remix/project/${projectId}`),
   createRemix: (payload: Record<string, any>) =>
     request<any>("/api/remix/create", { method: "POST", body: JSON.stringify(payload) }),
+  autoRemix: (project_id: string, source_track_id: string, preferred_genre?: string) =>
+    request<any>("/api/remix/auto-remix", {
+      method: "POST",
+      body: JSON.stringify({ project_id, source_track_id, preferred_genre }),
+    }),
+  listReferenceProfiles: () => request<{ items: any[] }>("/api/remix/reference-profiles"),
+  learnReference: (project_id: string, track_id: string, profile_name: string) =>
+    request<any>("/api/remix/learn-reference", {
+      method: "POST",
+      body: JSON.stringify({ project_id, track_id, profile_name }),
+    }),
+  applyReference: (project_id: string, target_track_id: string, reference_profile_id: string, name = "") =>
+    request<any>("/api/remix/apply-reference", {
+      method: "POST",
+      body: JSON.stringify({ project_id, target_track_id, reference_profile_id, name }),
+    }),
 
   evaluateMastering: (payload: Record<string, any>) =>
     request<any>("/api/mastering/evaluate", { method: "POST", body: JSON.stringify(payload) }),

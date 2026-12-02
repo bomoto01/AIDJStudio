@@ -29,19 +29,19 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-screen bg-studio-bg text-slate-100">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-studio-border bg-studio-panel">
-        <div className="flex items-center gap-2.5 border-b border-studio-border px-5 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-studio-cyan to-studio-violet text-white">
+    <div className="flex min-h-screen bg-transparent text-slate-100">
+      <aside className="flex w-60 shrink-0 flex-col border-r border-pink-500/20 bg-studio-panel/85 backdrop-blur-xl">
+        <div className="flex items-center gap-2.5 border-b border-pink-500/20 px-5 py-4">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-pink-500 via-fuchsia-500 to-purple-600 text-white shadow-lg shadow-pink-500/30">
             <Disc3 className="h-5 w-5" />
           </div>
           <div>
             <div className="text-sm font-bold tracking-wide text-white">AI DJ STUDIO</div>
-            <div className="text-[10px] uppercase tracking-wider text-studio-cyan">Cloud-First DAW</div>
+            <div className="text-[10px] uppercase tracking-wider text-pink-400">SynthWave Pink DAW</div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
+        <nav className="flex-1 space-y-1.5 p-3">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = pathname === item.href;
@@ -51,8 +51,8 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
                   active
-                    ? "bg-studio-cyan/15 text-studio-cyan border border-studio-cyan/30"
-                    : "text-slate-300 hover:bg-studio-elevated hover:text-white"
+                    ? "bg-gradient-to-r from-pink-500/90 to-fuchsia-600/80 text-white shadow-md shadow-pink-500/25"
+                    : "text-slate-300 hover:bg-studio-elevated hover:text-pink-200"
                 }`}
               >
                 <Icon className="h-4 w-4" />

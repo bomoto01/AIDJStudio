@@ -155,3 +155,29 @@ class EditorRenderRequest(BaseModel):
     idempotency_key: str | None = None
 
 
+class AutoRemixRequest(BaseModel):
+    project_id: str
+    source_track_id: str
+    preferred_genre: str | None = None
+
+
+class LearnReferenceRequest(BaseModel):
+    project_id: str
+    track_id: str
+    profile_name: str = Field(min_length=1, max_length=120)
+
+
+class ApplyReferenceRequest(BaseModel):
+    project_id: str
+    target_track_id: str
+    reference_profile_id: str
+    name: str = ""
+
+
+class CompatibleMixRequest(BaseModel):
+    bpm: float = Field(default=140.0, ge=50.0, le=220.0)
+    musical_key: str = "Am"
+    query: str = ""
+
+
+

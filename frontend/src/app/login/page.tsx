@@ -28,8 +28,8 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,#172036_0%,#090b10_65%)] p-6">
-      <div className="w-full max-w-md rounded-2xl border border-studio-border bg-studio-panel/95 p-8 shadow-2xl backdrop-blur">
+    <div className="flex min-h-screen items-center justify-center bg-[radial-gradient(circle_at_top,#3b1254_0%,#0b0718_65%)] p-6">
+      <div className="w-full max-w-md rounded-2xl border border-pink-500/30 bg-studio-panel/90 p-8 shadow-2xl shadow-pink-500/15 backdrop-blur-xl">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-studio-cyan to-studio-violet text-white shadow-lg shadow-studio-cyan/20">
             <Disc3 className="h-7 w-7 animate-spin" style={{ animationDuration: "8s" }} />

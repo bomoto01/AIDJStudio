@@ -15,7 +15,7 @@ export function WaveformView({
   peaks,
   streamUrl,
   title,
-  accentColor = "#06b6d4",
+  accentColor = "#ec4899",
   height = 68,
 }: WaveformViewProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);

@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner, verify_signed_media_token
-from app.models.entities import Project, SourceTrack, UsageLog
-from app.schemas.schemas import TrackImportUrlRequest, TrackSearchRequest
+from app.models.entities import BeatLibraryItem, Project, SourceTrack, UsageLog
+from app.schemas.schemas import CompatibleMixRequest, TrackImportUrlRequest, TrackSearchRequest
 from app.services.audio_engine import extract_metadata_and_waveform, validate_audio_extension
 from app.services.storage import StorageService
 
@@ -92,6 +92,97 @@ async def search_tracks_by_name(
         })
 
     return {"items": results}
+
+
+CAMELOT_MAP = {
+    "Am": "8A", "C": "8B", "Em": "9A", "G": "9B", "Bm": "10A", "D": "10B",
+    "F#m": "11A", "A": "11B", "C#m": "12A", "E": "12B", "G#m": "1A", "B": "1B",
+    "D#m": "2A", "F#": "2B", "A#m": "3A", "C#": "3B", "Fm": "4A", "G#": "4B",
+    "Cm": "5A", "D#": "5B", "Gm": "6A", "A#": "6B", "Dm": "7A", "F": "7B",
+}
+
+
+def _camelot_compatible(k1: str, k2: str) -> tuple[bool, str]:
+    c1 = CAMELOT_MAP.get(k1, "8A")
+    c2 = CAMELOT_MAP.get(k2, "8A")
+    n1, l1 = int(c1[:-1]), c1[-1]
+    n2, l2 = int(c2[:-1]), c2[-1]
+    if c1 == c2:
+        return True, f"{c2} (Exact Match)"
+    if n1 == n2 and l1 != l2:
+        return True, f"{c2} (Relative Major/Minor)"
+    if l1 == l2 and ((n1 - n2) % 12 in (1, 11)):
+        return True, f"{c2} (Harmonic +/-1)"
+    return False, c2
+
+
+@router.post("/api/tracks/find-compatible")
+async def find_compatible_mix_tracks(
+    body: CompatibleMixRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Find harmonic & BPM compatible tracks from Beat Library and public catalog to mix together."""
+    matches: list[dict] = []
+
+    # 1. Check internal Beat Library
+    lib_items = db.query(BeatLibraryItem).all()
+    for it in lib_items:
+        bpm_diff = abs(it.bpm - body.bpm)
+        if bpm_diff <= 10.0 or abs(it.bpm * 2 - body.bpm) <= 10.0:
+            harm_ok, cam_label = _camelot_compatible(body.musical_key, it.musical_key)
+            score = max(10, int(100 - bpm_diff * 4 + (20 if harm_ok else 0)))
+            matches.append({
+                "id": it.id,
+                "source": "library",
+                "title": it.name,
+                "artist": f"Library ({it.category})",
+                "genre": it.genre,
+                "bpm": it.bpm,
+                "musical_key": it.musical_key,
+                "camelot": cam_label,
+                "duration_seconds": it.duration_seconds,
+                "compatibility_score": min(100, score),
+                "preview_url": None,
+            })
+
+    # 2. Search public catalog if query provided (or by genre/BPM keyword)
+    search_term = body.query.strip() or f"{int(body.bpm)} bpm remix"
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.get(
+                "https://itunes.apple.com/search",
+                params={"term": search_term, "media": "music", "entity": "song", "limit": 6},
+            )
+            if resp.status_code == 200:
+                for item in resp.json().get("results", []):
+                    p_url = item.get("previewUrl")
+                    if not p_url:
+                        continue
+                    matches.append({
+                        "id": f"pub-{item.get('trackId')}",
+                        "source": "public_catalog",
+                        "title": item.get("trackName") or search_term,
+                        "artist": item.get("artistName") or "Artist",
+                        "genre": item.get("primaryGenreName") or "Dance",
+                        "bpm": body.bpm,
+                        "musical_key": body.musical_key,
+                        "camelot": CAMELOT_MAP.get(body.musical_key, "8A"),
+                        "duration_seconds": round((item.get("trackTimeMillis") or 30000) / 1000.0, 1),
+                        "compatibility_score": 85,
+                        "preview_url": p_url,
+                        "artwork_url": item.get("artworkUrl100") or "",
+                    })
+    except Exception:
+        pass
+
+    matches.sort(key=lambda x: x["compatibility_score"], reverse=True)
+    return {
+        "target_bpm": body.bpm,
+        "target_key": body.musical_key,
+        "target_camelot": CAMELOT_MAP.get(body.musical_key, "8A"),
+        "items": matches[:12],
+    }
 
 
 @router.post("/api/tracks/import-url", status_code=201)
