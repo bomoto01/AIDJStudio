@@ -144,6 +144,10 @@ export const api = {
   exportAudio: (payload: Record<string, any>) =>
     request<any>("/api/export", { method: "POST", body: JSON.stringify(payload) }),
 
+  assistantHistory: (projectId: string, limit = 50, offset = 0) =>
+    request<{ conversation_id: string | null; total: number; items: any[] }>(
+      `/api/assistant/history/${projectId}?limit=${limit}&offset=${offset}`
+    ),
   assistantChat: (projectId: string, prompt: string, autoExecute = false) =>
     request<any>("/api/assistant/chat", {
       method: "POST",

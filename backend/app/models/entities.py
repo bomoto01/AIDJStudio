@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -15,9 +16,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+JSONType = JSON().with_variant(JSONB(), "postgresql")
 
 
 def utcnow() -> datetime:
@@ -51,8 +55,8 @@ class Project(Base):
     target_key: Mapped[str] = mapped_column(String(16), default="Am")
     status: Mapped[str] = mapped_column(String(32), default="active", index=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    editor_state: Mapped[dict] = mapped_column(JSON, default=dict)
-    mixer_state: Mapped[dict] = mapped_column(JSON, default=dict)
+    editor_state: Mapped[dict] = mapped_column(JSONType, default=dict)
+    mixer_state: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -71,11 +75,11 @@ class SourceTrack(Base):
     format: Mapped[str] = mapped_column(String(16), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     storage_provider: Mapped[str] = mapped_column(String(32), default="local")
-    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     sample_rate: Mapped[int] = mapped_column(Integer, default=44100)
     channels: Mapped[int] = mapped_column(Integer, default=2)
-    waveform_peaks: Mapped[list] = mapped_column(JSON, default=list)
+    waveform_peaks: Mapped[list] = mapped_column(JSONType, default=list)
     source_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -96,7 +100,7 @@ class AudioAnalysis(Base):
     mood: Mapped[str] = mapped_column(String(64), default="Energetic")
     vocal_presence: Mapped[float] = mapped_column(Float, default=0.5)
     tempo_stability: Mapped[float] = mapped_column(Float, default=0.95)
-    chords: Mapped[list] = mapped_column(JSON, default=list)
+    chords: Mapped[list] = mapped_column(JSONType, default=list)
     loudness_lufs: Mapped[float] = mapped_column(Float, default=-14.0)
     peak_db: Mapped[float] = mapped_column(Float, default=-1.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -126,10 +130,10 @@ class BeatMap(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     analysis_id: Mapped[str] = mapped_column(String(36), ForeignKey("audio_analysis.id", ondelete="CASCADE"), index=True)
-    beats: Mapped[list] = mapped_column(JSON, default=list)
-    downbeats: Mapped[list] = mapped_column(JSON, default=list)
-    bars: Mapped[list] = mapped_column(JSON, default=list)
-    phrases: Mapped[list] = mapped_column(JSON, default=list)
+    beats: Mapped[list] = mapped_column(JSONType, default=list)
+    downbeats: Mapped[list] = mapped_column(JSONType, default=list)
+    bars: Mapped[list] = mapped_column(JSONType, default=list)
+    phrases: Mapped[list] = mapped_column(JSONType, default=list)
 
     analysis: Mapped["AudioAnalysis"] = relationship(back_populates="beat_maps")
 
@@ -141,7 +145,7 @@ class Stem(Base):
     track_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_tracks.id", ondelete="CASCADE"), index=True)
     stem_type: Mapped[str] = mapped_column(String(32), nullable=False)  # vocal, drums, bass, other
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     provider: Mapped[str] = mapped_column(String(64), default="cloud_demucs")
     status: Mapped[str] = mapped_column(String(32), default="completed")
@@ -190,8 +194,8 @@ class SampleAsset(Base):
     bpm: Mapped[float] = mapped_column(Float, default=140.0)
     musical_key: Mapped[str] = mapped_column(String(16), default="Am")
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    midi_data: Mapped[dict] = mapped_column(JSON, default=dict)
-    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    midi_data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     license_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("asset_licenses.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -212,8 +216,8 @@ class RemixVersion(Base):
     melody_mode: Mapped[str] = mapped_column(String(32), default="ai_lead")
     output_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     output_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
-    waveform_peaks: Mapped[list] = mapped_column(JSON, default=list)
-    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    waveform_peaks: Mapped[list] = mapped_column(JSONType, default=list)
+    config: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     project: Mapped["Project"] = relationship(back_populates="remix_versions")
@@ -232,8 +236,8 @@ class RemixTrack(Base):
     pan: Mapped[float] = mapped_column(Float, default=0.0)
     muted: Mapped[bool] = mapped_column(Boolean, default=False)
     solo: Mapped[bool] = mapped_column(Boolean, default=False)
-    effects: Mapped[dict] = mapped_column(JSON, default=dict)
-    clips: Mapped[list] = mapped_column(JSON, default=list)
+    effects: Mapped[dict] = mapped_column(JSONType, default=dict)
+    clips: Mapped[list] = mapped_column(JSONType, default=list)
 
     remix_version: Mapped["RemixVersion"] = relationship(back_populates="tracks")
 
@@ -264,10 +268,12 @@ class AudioJob(Base):
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     progress: Mapped[int] = mapped_column(Integer, default=0)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
-    payload: Mapped[dict] = mapped_column(JSON, default=dict)
-    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    payload: Mapped[dict] = mapped_column(JSONType, default=dict)
+    result: Mapped[dict] = mapped_column(JSONType, default=dict)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     retries: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -282,7 +288,7 @@ class ProjectVersion(Base):
     project_id: Mapped[str] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
     label: Mapped[str] = mapped_column(String(160), default="Autosave")
-    snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    snapshot: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     project: Mapped["Project"] = relationship(back_populates="versions")
@@ -293,7 +299,7 @@ class AppSetting(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     key: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
-    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    value: Mapped[dict] = mapped_column(JSONType, default=dict)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -303,8 +309,8 @@ class UsageLog(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     action: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     resource_type: Mapped[str] = mapped_column(String(64), default="api")
-    bytes_delta: Mapped[int] = mapped_column(Integer, default=0)
-    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    bytes_delta: Mapped[int] = mapped_column(BigInteger, default=0)
+    meta: Mapped[dict] = mapped_column(JSONType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -321,6 +327,41 @@ class ExportFile(Base):
     normalized: Mapped[bool] = mapped_column(Boolean, default=True)
     mastering_preset: Mapped[str] = mapped_column(String(48), default="club_loud")
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
-    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssistantConversation(Base):
+    __tablename__ = "assistant_conversations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    title: Mapped[str] = mapped_column(String(200), default="Phiên AI Producer")
+    status: Mapped[str] = mapped_column(String(32), default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    messages: Mapped[list["AssistantMessage"]] = relationship(
+        back_populates="conversation", cascade="all, delete-orphan", order_by="AssistantMessage.created_at.asc()"
+    )
+
+
+class AssistantMessage(Base):
+    __tablename__ = "assistant_messages"
+    __table_args__ = (
+        Index("ix_assistant_messages_conv_created", "conversation_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("assistant_conversations.id", ondelete="CASCADE"), index=True
+    )
+    role: Mapped[str] = mapped_column(String(24), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    model_name: Mapped[str] = mapped_column(String(120), default="deterministic")
+    structured_actions: Mapped[list] = mapped_column(JSONType, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    conversation: Mapped["AssistantConversation"] = relationship(back_populates="messages")

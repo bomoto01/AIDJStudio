@@ -2,20 +2,22 @@
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import analysis, assistant, auth, editor, export, generator, jobs, library, mixer, projects, remix, stems, tracks
 from app.core.config import get_settings
-from app.core.database import Base, engine
+from app.core.database import Base, check_database_health, engine, is_sqlite
 
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    if is_sqlite:
+        Base.metadata.create_all(bind=engine)
     yield
+    engine.dispose()
 
 
 app = FastAPI(
@@ -56,3 +58,11 @@ def health():
         "env": settings.app_env,
         "storage_provider": settings.storage_provider,
     }
+
+
+@app.get("/health/database")
+def health_database():
+    res = check_database_health()
+    if res["status"] != "ok":
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    return res

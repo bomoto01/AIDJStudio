@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Bot, Check, Send, Sparkles } from "lucide-react";
 import { api } from "@/lib/api";
 
@@ -38,6 +38,26 @@ export function AiAssistantPanel({
       text: "Xin chào! Tôi là AI Producer Assistant. Hãy nhập lệnh sản xuất bằng tiếng Việt, tôi sẽ chuyển thành Structured Actions an toàn để bạn duyệt trước khi áp dụng.",
     },
   ]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .assistantHistory(projectId, 50, 0)
+      .then((res) => {
+        if (!active || !res.items || res.items.length === 0) return;
+        setMessages(
+          res.items.map((m: any) => ({
+            role: m.role === "user" ? "user" : "assistant",
+            text: m.content,
+            actions: m.structured_actions || [],
+          }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [projectId]);
 
   const sendPrompt = async (textToSend?: string) => {
     const q = (textToSend ?? prompt).trim();

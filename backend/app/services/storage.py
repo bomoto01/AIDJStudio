@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import shutil
+import time
 
 import boto3
 from botocore.client import Config as BotoConfig
@@ -64,15 +65,30 @@ class StorageService:
         full.parent.mkdir(parents=True, exist_ok=True)
         return full
 
-    def save_bytes(self, storage_key: str, data: bytes, content_type: str = "application/octet-stream") -> int:
-        if self.use_s3 and self._s3 is not None:
+    def _put_presigned(self, storage_key: str, data: bytes, content_type: str) -> None:
+        assert self._s3 is not None
+        for attempt in range(3):
             put_url = self._s3.generate_presigned_url(
                 "put_object",
                 Params={"Bucket": self.bucket_name, "Key": storage_key, "ContentType": content_type},
                 ExpiresIn=600,
             )
-            resp = httpx.put(put_url, content=data, headers={"Content-Type": content_type}, timeout=120.0)
-            resp.raise_for_status()
+            try:
+                resp = httpx.put(put_url, content=data, headers={"Content-Type": content_type}, timeout=120.0)
+                if resp.status_code in {500, 502, 503, 504} and attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                resp.raise_for_status()
+                return
+            except httpx.TransportError:
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
+                raise
+
+    def save_bytes(self, storage_key: str, data: bytes, content_type: str = "application/octet-stream") -> int:
+        if self.use_s3 and self._s3 is not None:
+            self._put_presigned(storage_key, data, content_type)
         target = self.local_path_for(storage_key)
         target.write_bytes(data)
         return len(data)
@@ -81,13 +97,7 @@ class StorageService:
         data = src_path.read_bytes()
         size = len(data)
         if self.use_s3 and self._s3 is not None:
-            put_url = self._s3.generate_presigned_url(
-                "put_object",
-                Params={"Bucket": self.bucket_name, "Key": storage_key, "ContentType": content_type},
-                ExpiresIn=600,
-            )
-            resp = httpx.put(put_url, content=data, headers={"Content-Type": content_type}, timeout=120.0)
-            resp.raise_for_status()
+            self._put_presigned(storage_key, data, content_type)
         target = self.local_path_for(storage_key)
         if src_path.resolve() != target.resolve():
             shutil.copy2(src_path, target)

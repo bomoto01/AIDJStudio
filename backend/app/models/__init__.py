@@ -2,6 +2,8 @@ from app.models.entities import (
     AppSetting,
     ArrangementSection,
     AssetLicense,
+    AssistantConversation,
+    AssistantMessage,
     AudioAnalysis,
     AudioJob,
     BeatLibraryItem,
@@ -38,4 +40,6 @@ __all__ = [
     "UsageLog",
     "ExportFile",
     "AssetLicense",
+    "AssistantConversation",
+    "AssistantMessage",
 ]

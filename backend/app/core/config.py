@@ -41,6 +41,11 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = Field(default="sqlite:///./aidjstudio.db", alias="DATABASE_URL")
+    supabase_database_url: str = Field(default="", alias="SUPABASE_DATABASE_URL")
+
+    @property
+    def active_database_url(self) -> str:
+        return self.supabase_database_url.strip() or self.database_url
 
     # Storage
     storage_provider: Literal["local", "r2", "b2", "s3"] = Field(default="local", alias="STORAGE_PROVIDER")

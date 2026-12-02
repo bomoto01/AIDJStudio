@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
-from app.models.entities import AudioJob
+from app.models.entities import AudioJob, utcnow
 
 
 def create_job(
@@ -51,6 +51,7 @@ async def run_job_async(
             return
         job.status = "processing"
         job.progress = 20
+        job.started_at = utcnow()
         db.commit()
 
         async def _exec() -> dict[str, Any]:
@@ -65,18 +66,21 @@ async def run_job_async(
             job.status = "completed"
             job.progress = 100
             job.result = result
+            job.completed_at = utcnow()
             db.commit()
     except TimeoutError:
         job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
         if job:
             job.status = "failed"
             job.error_message = f"Tác vụ vượt quá thời gian giới hạn ({timeout_seconds}s)."
+            job.completed_at = utcnow()
             db.commit()
     except Exception as exc:
         job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
         if job:
             job.status = "failed"
             job.error_message = str(exc)
+            job.completed_at = utcnow()
             db.commit()
     finally:
         db.close()
