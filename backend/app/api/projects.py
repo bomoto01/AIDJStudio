@@ -3,12 +3,13 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner
-from app.models.entities import Profile, Project, ProjectVersion, UsageLog
+from app.models.entities import ExportFile, Profile, Project, ProjectVersion, SourceTrack, UsageLog
 from app.schemas.schemas import ProjectCreate, ProjectSnapshotRequest, ProjectUpdate
 
 router = APIRouter(prefix="/api/projects", tags=["Projects"])
@@ -24,7 +25,15 @@ def _get_or_create_owner_profile(db: Session, email: str) -> Profile:
     return profile
 
 
-def _serialize_project(p: Project) -> dict:
+def _get_owned_project(db: Session, project_id: str, owner_email: str) -> Project:
+    owner = _get_or_create_owner_profile(db, owner_email)
+    project = db.query(Project).filter(Project.id == project_id, Project.owner_id == owner.id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    return project
+
+
+def _serialize_project(p: Project, storage_bytes: int = 0) -> dict:
     return {
         "id": p.id,
         "name": p.name,
@@ -34,6 +43,7 @@ def _serialize_project(p: Project) -> dict:
         "target_key": p.target_key,
         "status": p.status,
         "is_archived": p.is_archived,
+        "storage_bytes": storage_bytes,
         "editor_state": p.editor_state or {},
         "mixer_state": p.mixer_state or {},
         "created_at": p.created_at.isoformat() if p.created_at else None,
@@ -47,11 +57,28 @@ def list_projects(
     db: Annotated[Session, Depends(get_db)],
     include_archived: bool = False,
 ):
-    q = db.query(Project)
+    owner = _get_or_create_owner_profile(db, owner_email)
+    q = db.query(Project).filter(Project.owner_id == owner.id)
     if not include_archived:
         q = q.filter(Project.is_archived.is_(False))
     items = q.order_by(Project.updated_at.desc()).all()
-    return {"items": [_serialize_project(p) for p in items]}
+
+    track_sizes = dict(
+        db.query(SourceTrack.project_id, func.coalesce(func.sum(SourceTrack.file_size_bytes), 0))
+        .group_by(SourceTrack.project_id)
+        .all()
+    )
+    export_sizes = dict(
+        db.query(ExportFile.project_id, func.coalesce(func.sum(ExportFile.file_size_bytes), 0))
+        .group_by(ExportFile.project_id)
+        .all()
+    )
+    return {
+        "items": [
+            _serialize_project(p, storage_bytes=int(track_sizes.get(p.id, 0)) + int(export_sizes.get(p.id, 0)))
+            for p in items
+        ]
+    }
 
 
 @router.post("", status_code=201)
@@ -100,9 +127,7 @@ def get_project(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    project = _get_owned_project(db, project_id, owner_email)
     return _serialize_project(project)
 
 
@@ -113,9 +138,7 @@ def update_project(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    project = _get_owned_project(db, project_id, owner_email)
     for field in ("name", "description", "genre", "target_bpm", "target_key", "is_archived", "editor_state", "mixer_state"):
         val = getattr(body, field)
         if val is not None:
@@ -131,9 +154,7 @@ def duplicate_project(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    src = db.query(Project).filter(Project.id == project_id).first()
-    if not src:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    src = _get_owned_project(db, project_id, owner_email)
     dup = Project(
         owner_id=src.owner_id,
         name=f"{src.name} (Bản sao)",
@@ -156,9 +177,7 @@ def delete_project(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    project = _get_owned_project(db, project_id, owner_email)
     db.delete(project)
     db.commit()
     return {"deleted": True, "id": project_id}

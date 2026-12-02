@@ -1,15 +1,16 @@
 """Cloud Jobs, Resource Monitoring, Quotas, and App Settings routes."""
 
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner
-from app.models.entities import AppSetting, AudioJob, ExportFile, Project, RemixVersion, SourceTrack, WorkerHeartbeat
+from app.models.entities import AppSetting, AudioJob, BeatLibraryItem, ExportFile, Project, RemixVersion, SampleAsset, SourceTrack, WorkerHeartbeat
 from app.schemas.schemas import SettingsUpdateRequest
 from app.services.job_runner import create_job
 from app.services.quota_guard import quota_guard
@@ -25,6 +26,15 @@ class JobSubmitRequest(BaseModel):
     idempotency_key: str | None = None
 
 
+def _sanitize_error_message(msg: str | None) -> str | None:
+    if not msg:
+        return None
+    line = msg.strip().splitlines()[0][:240]
+    if "Traceback" in line or "postgresql" in line.lower() or "secret" in line.lower() or "http" in line.lower():
+        return "Tác vụ gặp sự cố xử lý nội bộ. Vui lòng thử lại hoặc kiểm tra log backend."
+    return line
+
+
 def _serialize_job(j: AudioJob) -> dict[str, Any]:
     return {
         "id": j.id,
@@ -35,7 +45,7 @@ def _serialize_job(j: AudioJob) -> dict[str, Any]:
         "progress": j.progress,
         "current_stage": j.current_stage,
         "result": j.result or {},
-        "error_message": j.error_message,
+        "error_message": _sanitize_error_message(j.error_message),
         "retries": j.retries,
         "retry_count": j.retries,
         "max_retries": j.max_retries,
@@ -45,6 +55,20 @@ def _serialize_job(j: AudioJob) -> dict[str, Any]:
         "completed_at": j.completed_at.isoformat() if j.completed_at else None,
         "updated_at": j.updated_at.isoformat() if j.updated_at else None,
     }
+
+
+@router.get("/api/jobs")
+def list_jobs(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    status: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    q = db.query(AudioJob)
+    if status and status != "all":
+        q = q.filter(AudioJob.status == status)
+    jobs = q.order_by(AudioJob.created_at.desc()).limit(limit).all()
+    return {"items": [_serialize_job(j) for j in jobs]}
 
 
 @router.post("/api/jobs", status_code=202)
@@ -225,3 +249,98 @@ def update_app_settings(
             db.add(AppSetting(key=key, value=value if isinstance(value, dict) else {"value": value}))
     db.commit()
     return {"updated": True}
+
+
+@router.get("/api/storage/files")
+def list_storage_files(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    quota = quota_guard.get_status(settings)
+    files: list[dict[str, Any]] = []
+
+    for tr in db.query(SourceTrack).order_by(SourceTrack.created_at.desc()).limit(100).all():
+        files.append({
+            "id": tr.id,
+            "name": tr.original_filename,
+            "file_type": "source_track",
+            "project_id": tr.project_id,
+            "size_bytes": tr.file_size_bytes,
+            "storage_key": tr.storage_key,
+            "status": "protected_source",
+            "created_at": tr.created_at.isoformat() if tr.created_at else None,
+        })
+    for ex in db.query(ExportFile).order_by(ExportFile.created_at.desc()).limit(100).all():
+        files.append({
+            "id": ex.id,
+            "name": ex.filename,
+            "file_type": f"export_{ex.format}",
+            "project_id": ex.project_id,
+            "size_bytes": ex.file_size_bytes,
+            "storage_key": ex.storage_key,
+            "status": "active_export",
+            "created_at": ex.created_at.isoformat() if ex.created_at else None,
+        })
+    for sa in db.query(SampleAsset).order_by(SampleAsset.created_at.desc()).limit(100).all():
+        files.append({
+            "id": sa.id,
+            "name": sa.name,
+            "file_type": "generated_sample",
+            "project_id": sa.project_id,
+            "size_bytes": sa.file_size_bytes,
+            "storage_key": sa.storage_key,
+            "status": "active_asset",
+            "created_at": sa.created_at.isoformat() if sa.created_at else None,
+        })
+
+    return {
+        "quota": quota,
+        "files": files,
+    }
+
+
+@router.post("/api/storage/cleanup")
+def cleanup_unreferenced_local_temp(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    """Safely remove only local temporary/unreferenced cache files; never deletes referenced or source files."""
+    referenced_keys: set[str] = set()
+    for row in db.query(SourceTrack.storage_key).all():
+        if row[0]:
+            referenced_keys.add(row[0])
+    for row in db.query(ExportFile.storage_key).all():
+        if row[0]:
+            referenced_keys.add(row[0])
+    for row in db.query(SampleAsset.storage_key).all():
+        if row[0]:
+            referenced_keys.add(row[0])
+    for row in db.query(RemixVersion.output_storage_key).all():
+        if row[0]:
+            referenced_keys.add(row[0])
+    for row in db.query(BeatLibraryItem.storage_key).all():
+        if row[0]:
+            referenced_keys.add(row[0])
+
+    storage = StorageService(settings)
+    root = Path(settings.local_storage_dir).resolve()
+    removed_count = 0
+    freed_bytes = 0
+    if root.exists():
+        for p in root.rglob("*"):
+            if not p.is_file():
+                continue
+            rel = p.relative_to(root).as_posix()
+            if rel not in referenced_keys and (rel.startswith("tmp/") or rel.startswith("cache/") or p.suffix == ".tmp"):
+                size = p.stat().st_size
+                p.unlink(missing_ok=True)
+                removed_count += 1
+                freed_bytes += size
+
+    return {
+        "removed_files": removed_count,
+        "freed_bytes": freed_bytes,
+        "provider": storage.provider_name,
+    }

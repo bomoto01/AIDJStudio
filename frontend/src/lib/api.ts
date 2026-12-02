@@ -48,6 +48,9 @@ export const api = {
     }),
   me: () => request<{ email: string; display_name: string }>("/api/auth/me"),
   overview: () => request<any>("/api/system/overview"),
+  listJobs: (status = "all") => request<{ items: any[] }>(`/api/jobs?status=${encodeURIComponent(status)}&limit=50`),
+  listStorageFiles: () => request<{ quota: any; files: any[] }>("/api/storage/files"),
+  cleanupStorage: () => request<{ removed_files: number; freed_bytes: number }>("/api/storage/cleanup", { method: "POST" }),
   settings: () => request<any>("/api/system/settings"),
   updateSettings: (settings: Record<string, any>) =>
     request<any>("/api/system/settings", { method: "PUT", body: JSON.stringify({ settings }) }),

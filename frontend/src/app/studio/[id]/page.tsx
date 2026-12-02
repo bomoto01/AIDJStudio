@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -22,10 +23,22 @@ import {
   Upload,
   Wand2,
 } from "lucide-react";
-import { AiAssistantPanel } from "@/components/AiAssistantPanel";
-import { DjMixerPanel } from "@/components/DjMixerPanel";
-import { MultiTrackEditor } from "@/components/MultiTrackEditor";
-import { WaveformView } from "@/components/WaveformView";
+const AiAssistantPanel = dynamic(
+  () => import("@/components/AiAssistantPanel").then((m) => m.AiAssistantPanel),
+  { ssr: false, loading: () => <div className="h-64 animate-pulse rounded-xl bg-studio-panel" /> }
+);
+const DjMixerPanel = dynamic(
+  () => import("@/components/DjMixerPanel").then((m) => m.DjMixerPanel),
+  { ssr: false, loading: () => <div className="h-64 animate-pulse rounded-xl bg-studio-panel" /> }
+);
+const MultiTrackEditor = dynamic(
+  () => import("@/components/MultiTrackEditor").then((m) => m.MultiTrackEditor),
+  { ssr: false, loading: () => <div className="h-64 animate-pulse rounded-xl bg-studio-panel" /> }
+);
+const WaveformView = dynamic(
+  () => import("@/components/WaveformView").then((m) => m.WaveformView),
+  { ssr: false, loading: () => <div className="h-28 animate-pulse rounded-lg bg-studio-panel" /> }
+);
 import { api, getToken } from "@/lib/api";
 import { useStudioStore } from "@/store/studioStore";
 
@@ -299,6 +312,39 @@ export default function StudioWorkspacePage() {
 
         {/* CENTER STAGE */}
         <section className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* GUIDED USER WORKFLOW BAR */}
+          <nav aria-label="Quy trình sản xuất nhạc" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-studio-border bg-studio-panel/80 px-3 py-2 text-[11px]">
+            {[
+              { id: "import", label: "1. Upload", done: tracks.length > 0 },
+              { id: "analysis", label: "2. Analyze", done: !!analysisData?.analysis?.bpm },
+              { id: "stems", label: "3. Stems", done: (stemsData?.items || []).length > 0 },
+              { id: "editor", label: "4. Editor", done: false },
+              { id: "mixer", label: "5. DJ Mixer", done: false },
+              { id: "remix", label: "6. Remix", done: (remixesData?.items || []).length > 0 },
+              { id: "mastering", label: "7. Mastering", done: !!masterResult },
+              { id: "export", label: "8. Export", done: (exportsData?.items || []).length > 0 },
+            ].map((step) => {
+              const isCurrent = activeTab === step.id;
+              return (
+                <button
+                  key={step.id}
+                  type="button"
+                  onClick={() => setActiveTab(step.id)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition focus:outline-none focus:ring-2 focus:ring-studio-cyan ${
+                    isCurrent
+                      ? "bg-studio-cyan text-slate-950 font-semibold"
+                      : step.done
+                      ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                      : "text-slate-400 hover:bg-studio-elevated hover:text-white"
+                  }`}
+                >
+                  {step.done && !isCurrent ? "✓ " : ""}
+                  {step.label}
+                </button>
+              );
+            })}
+          </nav>
+
           {activeTab === "import" && (
             <div className="space-y-5">
               <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
