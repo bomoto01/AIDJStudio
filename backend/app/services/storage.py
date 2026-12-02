@@ -6,9 +6,11 @@ import time
 
 import boto3
 from botocore.client import Config as BotoConfig
+from botocore.exceptions import ClientError
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.exceptions import StorageError
 from app.core.security import create_signed_media_token
 
 
@@ -67,6 +69,7 @@ class StorageService:
 
     def _put_presigned(self, storage_key: str, data: bytes, content_type: str) -> None:
         assert self._s3 is not None
+        last_exc: Exception | None = None
         for attempt in range(3):
             put_url = self._s3.generate_presigned_url(
                 "put_object",
@@ -79,12 +82,49 @@ class StorageService:
                     time.sleep(0.5 * (attempt + 1))
                     continue
                 resp.raise_for_status()
+                # Verify object exists and size matches on B2 (do not trust HTTP 200 blindly)
+                meta = self.get_metadata(storage_key)
+                if int(meta.get("content_length", -1)) != len(data):
+                    raise StorageError(f"Kích thước file trên B2 không khớp sau upload ({storage_key}).", retryable=True)
                 return
-            except httpx.TransportError:
+            except (httpx.TransportError, httpx.HTTPStatusError, StorageError) as exc:
+                last_exc = exc
                 if attempt < 2:
                     time.sleep(0.5 * (attempt + 1))
                     continue
-                raise
+                raise StorageError(f"Upload lên B2 thất bại sau 3 lần thử: {exc}", retryable=True) from exc
+        if last_exc:
+            raise StorageError(str(last_exc), retryable=True) from last_exc
+
+    def exists(self, storage_key: str) -> bool:
+        if self.use_s3 and self._s3 is not None:
+            try:
+                self._s3.head_object(Bucket=self.bucket_name, Key=storage_key)
+                return True
+            except ClientError:
+                return False
+        return self.local_path_for(storage_key).exists()
+
+    def get_metadata(self, storage_key: str) -> dict:
+        if self.use_s3 and self._s3 is not None:
+            head = self._s3.head_object(Bucket=self.bucket_name, Key=storage_key)
+            return {
+                "storage_key": storage_key,
+                "provider": self.provider_name,
+                "content_length": int(head.get("ContentLength", 0)),
+                "content_type": head.get("ContentType", "application/octet-stream"),
+                "etag": str(head.get("ETag", "")).strip('"'),
+            }
+        p = self.local_path_for(storage_key)
+        if not p.exists():
+            raise FileNotFoundError(f"Không tìm thấy file: {storage_key}")
+        return {
+            "storage_key": storage_key,
+            "provider": "local",
+            "content_length": p.stat().st_size,
+            "content_type": "application/octet-stream",
+            "etag": "",
+        }
 
     def save_bytes(self, storage_key: str, data: bytes, content_type: str = "application/octet-stream") -> int:
         if self.use_s3 and self._s3 is not None:

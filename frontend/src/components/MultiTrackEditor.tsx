@@ -123,9 +123,9 @@ export function MultiTrackEditor({ projectId, defaultSource, onSaveState }: Mult
         if (current.status === "failed" || current.status === "cancelled") {
           throw new Error(current.error_message || "Render timeline thất bại.");
         }
-        await new Promise((r) => setTimeout(r, 800));
+        await new Promise((r) => setTimeout(r, 900));
         current = await api.getJob(jobInit.job_id);
-        setRenderProgress(current.progress || 30);
+        setRenderProgress(current.progress ?? 30);
       }
       throw new Error("Tác vụ render vượt quá thời gian chờ.");
     } catch (err: any) {

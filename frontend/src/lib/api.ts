@@ -51,9 +51,9 @@ export const api = {
   settings: () => request<any>("/api/system/settings"),
   updateSettings: (settings: Record<string, any>) =>
     request<any>("/api/system/settings", { method: "PUT", body: JSON.stringify({ settings }) }),
-  cancelJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/cancel`, { method: "POST" }),
-  retryJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/retry`, { method: "POST" }),
-  getJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}`),
+  cancelJob: (jobId: string) => request<any>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
+  retryJob: (jobId: string) => request<any>(`/api/jobs/${jobId}/retry`, { method: "POST" }),
+  getJob: (jobId: string) => request<any>(`/api/jobs/${jobId}`),
   renderTimeline: (payload: Record<string, any>) =>
     request<{ job_id: string; status: string; progress: number; result?: any; error_message?: string }>("/api/editor/render", {
       method: "POST",

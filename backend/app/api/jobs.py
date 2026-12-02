@@ -1,22 +1,118 @@
 """Cloud Jobs, Resource Monitoring, Quotas, and App Settings routes."""
 
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner
-from app.models.entities import AppSetting, AudioJob, ExportFile, Project, RemixVersion, SourceTrack
+from app.models.entities import AppSetting, AudioJob, ExportFile, Project, RemixVersion, SourceTrack, WorkerHeartbeat
 from app.schemas.schemas import SettingsUpdateRequest
+from app.services.job_runner import create_job
 from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
 
-router = APIRouter(prefix="/api/system", tags=["System, Jobs & Monitoring"])
+router = APIRouter(tags=["System, Jobs & Monitoring"])
 
 
-@router.get("/overview")
+class JobSubmitRequest(BaseModel):
+    project_id: str | None = None
+    job_type: str = Field(min_length=2, max_length=48)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str | None = None
+
+
+def _serialize_job(j: AudioJob) -> dict[str, Any]:
+    return {
+        "id": j.id,
+        "job_id": j.id,
+        "project_id": j.project_id,
+        "job_type": j.job_type,
+        "status": j.status,
+        "progress": j.progress,
+        "current_stage": j.current_stage,
+        "result": j.result or {},
+        "error_message": j.error_message,
+        "retries": j.retries,
+        "retry_count": j.retries,
+        "max_retries": j.max_retries,
+        "worker_id": j.worker_id,
+        "created_at": j.created_at.isoformat() if j.created_at else None,
+        "started_at": j.started_at.isoformat() if j.started_at else None,
+        "completed_at": j.completed_at.isoformat() if j.completed_at else None,
+        "updated_at": j.updated_at.isoformat() if j.updated_at else None,
+    }
+
+
+@router.post("/api/jobs", status_code=202)
+def submit_job(
+    body: JobSubmitRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    job = create_job(
+        db=db,
+        job_type=body.job_type,
+        project_id=body.project_id,
+        payload=body.payload,
+        idempotency_key=body.idempotency_key,
+    )
+    return {"job_id": job.id, "status": job.status}
+
+
+@router.get("/api/jobs/{job_id}")
+def get_job_by_id(
+    job_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
+    return _serialize_job(job)
+
+
+@router.post("/api/jobs/{job_id}/cancel")
+def cancel_job_standard(
+    job_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
+    if job.status in {"completed", "failed"}:
+        raise HTTPException(status_code=400, detail="Không thể hủy tác vụ đã kết thúc.")
+    job.status = "cancelled"
+    job.current_stage = "cancelled"
+    db.commit()
+    return _serialize_job(job)
+
+
+@router.post("/api/jobs/{job_id}/retry")
+def retry_job_standard(
+    job_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
+    if job.retries >= job.max_retries:
+        raise HTTPException(status_code=400, detail="Đã vượt quá số lần thử lại tối đa.")
+    job.retries += 1
+    job.status = "queued"
+    job.current_stage = "queued_for_retry"
+    job.error_message = None
+    job.next_retry_at = None
+    db.commit()
+    return _serialize_job(job)
+
+
+@router.get("/api/system/overview")
 def system_overview(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
@@ -69,62 +165,34 @@ def system_overview(
     }
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/api/system/jobs/{job_id}")
 def get_job_status(
     job_id: str,
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
-    return {
-        "id": job.id,
-        "project_id": job.project_id,
-        "job_type": job.job_type,
-        "status": job.status,
-        "progress": job.progress,
-        "result": job.result or {},
-        "error_message": job.error_message,
-        "retries": job.retries,
-        "created_at": job.created_at.isoformat() if job.created_at else None,
-        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
-    }
+    return get_job_by_id(job_id, owner_email, db)
 
 
-@router.post("/jobs/{job_id}/cancel")
+@router.post("/api/system/jobs/{job_id}/cancel")
 def cancel_job(
     job_id: str,
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
-    if job.status in {"completed", "failed"}:
-        raise HTTPException(status_code=400, detail="Không thể hủy tác vụ đã kết thúc.")
-    job.status = "cancelled"
-    db.commit()
-    return {"id": job.id, "status": job.status}
+    return cancel_job_standard(job_id, owner_email, db)
 
 
-@router.post("/jobs/{job_id}/retry")
+@router.post("/api/system/jobs/{job_id}/retry")
 def retry_job(
     job_id: str,
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
-    if not job:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
-    job.retries += 1
-    job.status = "queued"
-    job.error_message = None
-    db.commit()
-    return {"id": job.id, "status": job.status, "retries": job.retries}
+    return retry_job_standard(job_id, owner_email, db)
 
 
-@router.get("/settings")
+@router.get("/api/system/settings")
 def get_app_settings(
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
@@ -143,7 +211,7 @@ def get_app_settings(
     }
 
 
-@router.put("/settings")
+@router.put("/api/system/settings")
 def update_app_settings(
     body: SettingsUpdateRequest,
     owner_email: Annotated[str, Depends(require_owner)],

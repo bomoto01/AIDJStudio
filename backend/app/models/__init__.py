@@ -19,6 +19,7 @@ from app.models.entities import (
     SourceTrack,
     Stem,
     UsageLog,
+    WorkerHeartbeat,
 )
 
 __all__ = [
@@ -42,4 +43,5 @@ __all__ = [
     "AssetLicense",
     "AssistantConversation",
     "AssistantMessage",
+    "WorkerHeartbeat",
 ]

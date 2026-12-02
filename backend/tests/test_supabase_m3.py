@@ -34,7 +34,8 @@ def test_sqlite_compatibility_with_new_models(tmp_path):
     tables = set(inspect(sq_engine).get_table_names())
     assert "assistant_conversations" in tables
     assert "assistant_messages" in tables
-    assert len(tables) == 20
+    assert "worker_heartbeats" in tables
+    assert len(tables) == 21
     sq_engine.dispose()
 
 
