@@ -14,6 +14,7 @@ from app.models.entities import AudioJob, ExportFile, Project, RemixVersion, Sam
 from app.schemas.schemas import EditorRenderRequest
 from app.services.audio_engine import render_multitrack_timeline
 from app.services.job_runner import create_job, run_job_async
+from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/editor", tags=["Multi-Track Editor"])
@@ -110,23 +111,32 @@ async def render_timeline(
         worker_job.progress = 85
         worker_db.commit()
 
-        storage.save_file(out_key, out_path, f"audio/{body.output_format}")
+        # Reserve quota before uploading to B2; keep local output intact if upload fails
+        res_id = quota_guard.reserve(meta["file_size_bytes"], settings)
+        try:
+            storage.save_file(out_key, out_path, f"audio/{body.output_format}")
+        finally:
+            quota_guard.release(res_id)
 
-        ef = ExportFile(
-            id=render_id,
-            project_id=body.project_id,
-            filename=filename,
-            format=body.output_format,
-            quality="320kbps" if body.output_format == "mp3" else "16bit",
-            sample_rate=meta["sample_rate"],
-            normalized=False,
-            mastering_preset="timeline_mix",
-            storage_key=out_key,
-            file_size_bytes=meta["file_size_bytes"],
-            duration_seconds=meta["duration_seconds"],
-        )
-        worker_db.add(ef)
-        worker_db.commit()
+        existing_ef = worker_db.query(ExportFile).filter(ExportFile.storage_key == out_key).first()
+        if existing_ef:
+            ef = existing_ef
+        else:
+            ef = ExportFile(
+                id=render_id,
+                project_id=body.project_id,
+                filename=filename,
+                format=body.output_format,
+                quality="320kbps" if body.output_format == "mp3" else "16bit",
+                sample_rate=meta["sample_rate"],
+                normalized=False,
+                mastering_preset="timeline_mix",
+                storage_key=out_key,
+                file_size_bytes=meta["file_size_bytes"],
+                duration_seconds=meta["duration_seconds"],
+            )
+            worker_db.add(ef)
+            worker_db.commit()
 
         signed_url = storage.get_signed_url(out_key)
         return {

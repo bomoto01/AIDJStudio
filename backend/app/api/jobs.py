@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.security import require_owner
 from app.models.entities import AppSetting, AudioJob, ExportFile, Project, RemixVersion, SourceTrack
 from app.schemas.schemas import SettingsUpdateRequest
+from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/system", tags=["System, Jobs & Monitoring"])
@@ -22,8 +23,9 @@ def system_overview(
     settings: Annotated[Settings, Depends(get_settings)],
 ):
     storage = StorageService(settings)
-    used_bytes = storage.total_local_bytes()
-    max_bytes = settings.max_cloud_storage_mb * 1024 * 1024
+    quota = quota_guard.get_status(settings)
+    used_bytes = quota["actual_bucket_bytes"] if quota["quota_verified"] else storage.total_local_bytes()
+    max_bytes = quota["application_quota_bytes"]
 
     jobs = db.query(AudioJob).order_by(AudioJob.created_at.desc()).limit(20).all()
     projects = db.query(Project).filter(Project.is_archived.is_(False)).order_by(Project.updated_at.desc()).limit(6).all()
@@ -38,6 +40,7 @@ def system_overview(
             "storage_quota_bytes": max_bytes,
             "storage_provider": storage.provider_name,
         },
+        "quota": quota,
         "capabilities": settings.get_capabilities(),
         "recent_projects": [
             {

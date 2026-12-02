@@ -20,7 +20,9 @@ class StorageService:
         self.bucket_name = ""
         self._s3 = None
 
-        if self.settings.storage_provider in {"b2", "s3"} and self.settings.s3_configured:
+        if self.settings.storage_provider in {"b2", "s3"}:
+            if not self.settings.s3_configured:
+                raise RuntimeError("STORAGE_PROVIDER=b2/s3 nhưng thiếu cấu hình S3_ENDPOINT_URL / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY.")
             self.use_s3 = True
             self.bucket_name = self.settings.s3_bucket_name
             self._s3 = boto3.client(
@@ -36,7 +38,9 @@ class StorageService:
                 ),
                 region_name=self.settings.s3_region or "us-east-005",
             )
-        elif self.settings.storage_provider == "r2" and self.settings.r2_configured:
+        elif self.settings.storage_provider == "r2":
+            if not self.settings.r2_configured:
+                raise RuntimeError("STORAGE_PROVIDER=r2 nhưng thiếu cấu hình R2_*.")
             self.use_s3 = True
             self.bucket_name = self.settings.r2_bucket_name
             self._s3 = boto3.client(
@@ -121,3 +125,14 @@ class StorageService:
         if not root.exists():
             return 0
         return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+    def get_actual_usage_bytes(self) -> int:
+        """Query live bucket usage from Backblaze B2/R2, or local storage when provider=local."""
+        if self.use_s3 and self._s3 is not None:
+            total = 0
+            paginator = self._s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=self.bucket_name):
+                for obj in page.get("Contents", []):
+                    total += int(obj.get("Size", 0))
+            return total
+        return self.total_local_bytes()

@@ -47,6 +47,23 @@ def validate_audio_extension(filename: str) -> str:
     return ext
 
 
+def validate_audio_magic_bytes(data: bytes, ext: str) -> None:
+    """Verify file header magic bytes match declared audio format."""
+    if len(data) < 12:
+        raise ValueError("File âm thanh quá nhỏ hoặc bị hỏng.")
+    if ext == "wav":
+        if not (data[:4] == b"RIFF" and data[8:12] == b"WAVE"):
+            raise ValueError("Header file không phải WAV hợp lệ (thiếu RIFF/WAVE).")
+    elif ext == "flac":
+        if data[:4] != b"fLaC":
+            raise ValueError("Header file không phải FLAC hợp lệ (thiếu fLaC).")
+    elif ext == "mp3":
+        is_id3 = data[:3] == b"ID3"
+        is_frame = data[0] == 0xFF and (data[1] & 0xE0) == 0xE0
+        if not (is_id3 or is_frame):
+            raise ValueError("Header file không phải MP3 hợp lệ.")
+
+
 def extract_metadata_and_waveform(file_path: Path, num_peaks: int = 160) -> dict[str, Any]:
     """Read real audio file metadata and compute downsampled waveform peaks."""
     info = sf.info(str(file_path))

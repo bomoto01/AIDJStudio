@@ -11,6 +11,7 @@ from app.core.security import require_owner
 from app.models.entities import AudioJob, ExportFile, RemixVersion, SourceTrack
 from app.schemas.schemas import ExportRequest
 from app.services.audio_engine import run_ffmpeg_master_and_export
+from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/export", tags=["Smart Export"])
@@ -101,7 +102,11 @@ def export_audio(
             title=body.title_metadata or default_title,
             artist=body.artist_metadata,
         )
-        storage.save_file(out_key, out_path, f"audio/{body.format}")
+        res_id = quota_guard.reserve(meta["file_size_bytes"])
+        try:
+            storage.save_file(out_key, out_path, f"audio/{body.format}")
+        finally:
+            quota_guard.release(res_id)
 
         ef = ExportFile(
             id=export_id,

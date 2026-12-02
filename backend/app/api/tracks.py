@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner, verify_signed_media_token
-from app.models.entities import BeatLibraryItem, Project, SourceTrack, UsageLog
+from app.models.entities import BeatLibraryItem, Profile, Project, SourceTrack, UsageLog
 from app.schemas.schemas import CompatibleMixRequest, TrackImportUrlRequest, TrackSearchRequest
-from app.services.audio_engine import extract_metadata_and_waveform, validate_audio_extension
+from app.services.audio_engine import extract_metadata_and_waveform, validate_audio_extension, validate_audio_magic_bytes
+from app.services.quota_guard import quota_guard
 from app.services.storage import StorageService
 
 router = APIRouter(tags=["Tracks & Media"])
@@ -39,12 +40,23 @@ def _serialize_track(t: SourceTrack, storage: StorageService) -> dict:
     }
 
 
+def _verify_project_owner(db: Session, project_id: str, owner_email: str) -> Project:
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    owner = db.query(Profile).filter(Profile.id == project.owner_id).first()
+    if owner and owner.email.lower() != owner_email.lower():
+        raise HTTPException(status_code=403, detail="Bạn không có quyền truy cập dự án này.")
+    return project
+
+
 @router.get("/api/tracks/project/{project_id}")
 def list_project_tracks(
     project_id: str,
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
 ):
+    _verify_project_owner(db, project_id, owner_email)
     storage = StorageService()
     tracks = (
         db.query(SourceTrack)
@@ -308,9 +320,7 @@ async def upload_track(
     title: str = Form(""),
     file: UploadFile = File(...),
 ):
-    project = db.query(Project).filter(Project.id == project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+    project = _verify_project_owner(db, project_id, owner_email)
 
     filename = file.filename or "audio.wav"
     try:
@@ -319,23 +329,39 @@ async def upload_track(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     data = await file.read()
-    max_bytes = settings.max_upload_mb * 1024 * 1024
-    if len(data) == 0:
-        raise HTTPException(status_code=400, detail="File tải lên rỗng.")
-    if len(data) > max_bytes:
-        raise HTTPException(status_code=413, detail=f"File vượt quá giới hạn {settings.max_upload_mb} MB.")
+    try:
+        validate_audio_magic_bytes(data, ext)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    dup = (
+        db.query(SourceTrack)
+        .filter(
+            SourceTrack.project_id == project_id,
+            SourceTrack.original_filename == filename,
+            SourceTrack.file_size_bytes == len(data),
+        )
+        .first()
+    )
+    if dup:
+        raise HTTPException(status_code=409, detail="File âm thanh này đã tồn tại trong dự án (chống upload trùng).")
+
+    reservation_id = quota_guard.reserve(len(data), settings)
     storage = StorageService(settings)
     track_id = str(uuid.uuid4())
     storage_key = f"projects/{project_id}/sources/{track_id}.{ext}"
-    storage.save_bytes(storage_key, data, content_type=file.content_type or f"audio/{ext}")
-    local_file = storage.ensure_local_copy(storage_key)
-
     try:
+        storage.save_bytes(storage_key, data, content_type=file.content_type or f"audio/{ext}")
+        local_file = storage.ensure_local_copy(storage_key)
         meta = extract_metadata_and_waveform(local_file)
     except Exception as exc:
-        storage.delete(storage_key)
-        raise HTTPException(status_code=400, detail=f"File âm thanh không hợp lệ: {exc}") from exc
+        try:
+            storage.delete(storage_key)
+        except Exception:
+            pass
+        raise HTTPException(status_code=400, detail=f"Upload hoặc kiểm tra âm thanh thất bại: {exc}") from exc
+    finally:
+        quota_guard.release(reservation_id)
 
     track = SourceTrack(
         id=track_id,
@@ -374,6 +400,7 @@ def delete_track(
     track = db.query(SourceTrack).filter(SourceTrack.id == track_id).first()
     if not track:
         raise HTTPException(status_code=404, detail="Không tìm thấy track.")
+    _verify_project_owner(db, track.project_id, owner_email)
     storage = StorageService()
     storage.delete(track.storage_key)
     db.delete(track)
