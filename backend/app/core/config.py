@@ -43,8 +43,13 @@ class Settings(BaseSettings):
     database_url: str = Field(default="sqlite:///./aidjstudio.db", alias="DATABASE_URL")
 
     # Storage
-    storage_provider: Literal["local", "r2"] = Field(default="local", alias="STORAGE_PROVIDER")
+    storage_provider: Literal["local", "r2", "b2", "s3"] = Field(default="local", alias="STORAGE_PROVIDER")
     local_storage_dir: str = Field(default="./storage", alias="LOCAL_STORAGE_DIR")
+    s3_endpoint_url: str = Field(default="", alias="S3_ENDPOINT_URL")
+    s3_region: str = Field(default="auto", alias="S3_REGION")
+    s3_access_key_id: str = Field(default="", alias="S3_ACCESS_KEY_ID")
+    s3_secret_access_key: str = Field(default="", alias="S3_SECRET_ACCESS_KEY")
+    s3_bucket_name: str = Field(default="aidjstudio-media", alias="S3_BUCKET_NAME")
     r2_account_id: str = Field(default="", alias="R2_ACCOUNT_ID")
     r2_access_key_id: str = Field(default="", alias="R2_ACCESS_KEY_ID")
     r2_secret_access_key: str = Field(default="", alias="R2_SECRET_ACCESS_KEY")
@@ -78,6 +83,21 @@ class Settings(BaseSettings):
         )
 
     @property
+    def s3_configured(self) -> bool:
+        return bool(
+            self.s3_endpoint_url
+            and self.s3_access_key_id
+            and self.s3_secret_access_key
+            and self.s3_bucket_name
+        )
+
+    @property
+    def cloud_storage_configured(self) -> bool:
+        return (self.storage_provider in {"b2", "s3"} and self.s3_configured) or (
+            self.storage_provider == "r2" and self.r2_configured
+        )
+
+    @property
     def cloud_stem_configured(self) -> bool:
         return bool(self.cloud_gpu_worker_url or self.hf_api_token)
 
@@ -94,9 +114,16 @@ class Settings(BaseSettings):
                 "detail": "Xác thực chủ sở hữu hoạt động đầy đủ.",
             },
             "storage": {
-                "status": "IMPLEMENTED" if (self.storage_provider == "local" or self.r2_configured) else "PENDING_CONFIGURATION",
-                "provider": "Cloudflare R2" if (self.storage_provider == "r2" and self.r2_configured) else "Local Signed Storage (Dev)",
-                "detail": "Cloudflare R2 đã sẵn sàng." if self.r2_configured else "Đang dùng Local Storage adapter; cấu hình R2_* để dùng Cloudflare R2 miễn phí 10GB.",
+                "status": "IMPLEMENTED" if (self.storage_provider == "local" or self.cloud_storage_configured) else "PENDING_CONFIGURATION",
+                "provider": (
+                    "Backblaze B2 (S3)" if (self.storage_provider in {"b2", "s3"} and self.s3_configured)
+                    else ("Cloudflare R2" if (self.storage_provider == "r2" and self.r2_configured) else "Local Signed Storage (Dev)")
+                ),
+                "detail": (
+                    f"Cloud Storage ({self.storage_provider.upper()}) đã kết nối."
+                    if self.cloud_storage_configured
+                    else "Đang dùng Local Storage adapter; cấu hình S3_*/R2_* để dùng Backblaze B2 hoặc Cloudflare R2."
+                ),
             },
             "music_analysis": {
                 "status": "IMPLEMENTED",

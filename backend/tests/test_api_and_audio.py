@@ -132,8 +132,12 @@ def test_full_e2e_audio_production_pipeline():
         assert len(remix["tracks"]) == 5
 
         # Stream rendered remix audio & verify non-empty audio bytes
-        stream_path = remix["stream_url"].replace("http://localhost:8000", "")
-        st_audio = client.get(stream_path)
+        import httpx
+        stream_url = remix["stream_url"]
+        if stream_url.startswith("http://localhost:8000"):
+            st_audio = client.get(stream_url.replace("http://localhost:8000", ""))
+        else:
+            st_audio = httpx.get(stream_url, timeout=30.0)
         assert st_audio.status_code == 200
         assert len(st_audio.content) > 10000
 
@@ -172,8 +176,11 @@ def test_full_e2e_audio_production_pipeline():
         assert exp_resp.status_code == 201
         exp = exp_resp.json()
         assert exp["file_size_bytes"] > 10000
-        dl_path = exp["download_url"].replace("http://localhost:8000", "")
-        dl_resp = client.get(dl_path)
+        dl_url = exp["download_url"]
+        if dl_url.startswith("http://localhost:8000"):
+            dl_resp = client.get(dl_url.replace("http://localhost:8000", ""))
+        else:
+            dl_resp = httpx.get(dl_url, timeout=30.0)
         assert dl_resp.status_code == 200
         assert len(dl_resp.content) == exp["file_size_bytes"]
 

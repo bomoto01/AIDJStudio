@@ -1,24 +1,44 @@
-"""Cloudflare R2 & Local Signed Storage adapters."""
+"""Backblaze B2 / Cloudflare R2 (S3-compatible) & Local Signed Storage adapters."""
 
 from pathlib import Path
-from typing import BinaryIO
 import shutil
 
 import boto3
 from botocore.client import Config as BotoConfig
+import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.security import create_signed_media_token
 
 
 class StorageService:
-    """Unified storage interface supporting Cloudflare R2 (free 10GB) and local signed storage."""
+    """Unified storage interface supporting Backblaze B2, Cloudflare R2, and local signed storage."""
 
     def __init__(self, settings: Settings | None = None):
         self.settings = settings or get_settings()
-        self.use_r2 = self.settings.storage_provider == "r2" and self.settings.r2_configured
+        self.use_s3 = False
+        self.bucket_name = ""
         self._s3 = None
-        if self.use_r2:
+
+        if self.settings.storage_provider in {"b2", "s3"} and self.settings.s3_configured:
+            self.use_s3 = True
+            self.bucket_name = self.settings.s3_bucket_name
+            self._s3 = boto3.client(
+                "s3",
+                endpoint_url=self.settings.s3_endpoint_url,
+                aws_access_key_id=self.settings.s3_access_key_id,
+                aws_secret_access_key=self.settings.s3_secret_access_key,
+                config=BotoConfig(
+                    signature_version="s3v4",
+                    s3={"addressing_style": "path"},
+                    request_checksum_calculation="when_required",
+                    response_checksum_validation="when_required",
+                ),
+                region_name=self.settings.s3_region or "us-east-005",
+            )
+        elif self.settings.storage_provider == "r2" and self.settings.r2_configured:
+            self.use_s3 = True
+            self.bucket_name = self.settings.r2_bucket_name
             self._s3 = boto3.client(
                 "s3",
                 endpoint_url=f"https://{self.settings.r2_account_id}.r2.cloudflarestorage.com",
@@ -30,7 +50,9 @@ class StorageService:
 
     @property
     def provider_name(self) -> str:
-        return "r2" if self.use_r2 else "local"
+        if self.use_s3:
+            return self.settings.storage_provider
+        return "local"
 
     def local_path_for(self, storage_key: str) -> Path:
         safe_rel = Path(storage_key.lstrip("/").replace("..", ""))
@@ -39,56 +61,56 @@ class StorageService:
         return full
 
     def save_bytes(self, storage_key: str, data: bytes, content_type: str = "application/octet-stream") -> int:
-        if self.use_r2 and self._s3 is not None:
-            self._s3.put_object(
-                Bucket=self.settings.r2_bucket_name,
-                Key=storage_key,
-                Body=data,
-                ContentType=content_type,
+        if self.use_s3 and self._s3 is not None:
+            put_url = self._s3.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": self.bucket_name, "Key": storage_key, "ContentType": content_type},
+                ExpiresIn=600,
             )
-            return len(data)
+            resp = httpx.put(put_url, content=data, headers={"Content-Type": content_type}, timeout=120.0)
+            resp.raise_for_status()
         target = self.local_path_for(storage_key)
         target.write_bytes(data)
         return len(data)
 
     def save_file(self, storage_key: str, src_path: Path, content_type: str = "application/octet-stream") -> int:
-        size = src_path.stat().st_size
-        if self.use_r2 and self._s3 is not None:
-            with src_path.open("rb") as fh:
-                self._s3.upload_fileobj(
-                    fh,
-                    self.settings.r2_bucket_name,
-                    storage_key,
-                    ExtraArgs={"ContentType": content_type},
-                )
-            return size
+        data = src_path.read_bytes()
+        size = len(data)
+        if self.use_s3 and self._s3 is not None:
+            put_url = self._s3.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": self.bucket_name, "Key": storage_key, "ContentType": content_type},
+                ExpiresIn=600,
+            )
+            resp = httpx.put(put_url, content=data, headers={"Content-Type": content_type}, timeout=120.0)
+            resp.raise_for_status()
         target = self.local_path_for(storage_key)
         if src_path.resolve() != target.resolve():
             shutil.copy2(src_path, target)
         return size
 
     def ensure_local_copy(self, storage_key: str) -> Path:
-        """Return a local file path for audio processing, downloading from R2 if needed."""
+        """Return a local file path for audio processing, downloading from Cloud S3/B2/R2 if needed."""
         target = self.local_path_for(storage_key)
         if target.exists():
             return target
-        if self.use_r2 and self._s3 is not None:
-            self._s3.download_file(self.settings.r2_bucket_name, storage_key, str(target))
+        if self.use_s3 and self._s3 is not None:
+            self._s3.download_file(self.bucket_name, storage_key, str(target))
             return target
         raise FileNotFoundError(f"Không tìm thấy file âm thanh: {storage_key}")
 
     def delete(self, storage_key: str) -> None:
-        if self.use_r2 and self._s3 is not None:
-            self._s3.delete_object(Bucket=self.settings.r2_bucket_name, Key=storage_key)
+        if self.use_s3 and self._s3 is not None:
+            self._s3.delete_object(Bucket=self.bucket_name, Key=storage_key)
         target = self.local_path_for(storage_key)
         if target.exists():
             target.unlink()
 
     def get_signed_url(self, storage_key: str, expires_in: int = 3600) -> str:
-        if self.use_r2 and self._s3 is not None:
+        if self.use_s3 and self._s3 is not None:
             return self._s3.generate_presigned_url(
                 "get_object",
-                Params={"Bucket": self.settings.r2_bucket_name, "Key": storage_key},
+                Params={"Bucket": self.bucket_name, "Key": storage_key},
                 ExpiresIn=expires_in,
             )
         sig, exp = create_signed_media_token(storage_key, expires_in=expires_in)
