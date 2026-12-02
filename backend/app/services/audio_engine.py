@@ -10,6 +10,7 @@ from typing import Any
 import librosa
 import mido
 import numpy as np
+from scipy import signal
 import soundfile as sf
 
 ALLOWED_FORMATS = {"mp3", "wav", "flac"}
@@ -396,6 +397,7 @@ def render_remix_audio(
     vocal_mode: str,
     melody_mode: str,
     sections: list[dict[str, Any]],
+    vocal_stem_path: Path | None = None,
 ) -> dict[str, Any]:
     """Render a real multi-section DJ Remix WAV combining beat synthesis, arrangement & source audio."""
     sr = 44100
@@ -480,18 +482,36 @@ def render_remix_audio(
             mix[start_idx : start_idx + l_len, 0] += lead * 0.95
             mix[start_idx : start_idx + l_len, 1] += lead * 1.05
 
-    # 5. Layer time-aligned source audio (vocal band if keep_vocal)
-    if source_path is not None and source_path.exists() and vocal_mode != "instrumental":
-        y_src, _ = librosa.load(str(source_path), sr=sr, mono=True, duration=duration_seconds)
+    # 5. Layer time-aligned Vocal Stem (preferred) or high-pass filtered source audio
+    vocal_source_used = "instrumental"
+    active_vocal_file: Path | None = None
+    using_clean_stem = False
+    if vocal_mode != "instrumental":
+        if vocal_stem_path is not None and vocal_stem_path.exists():
+            active_vocal_file = vocal_stem_path
+            using_clean_stem = True
+            vocal_source_used = "clean_vocal_stem"
+        elif source_path is not None and source_path.exists():
+            active_vocal_file = source_path
+            vocal_source_used = "source_highpass_fallback"
+
+    if active_vocal_file is not None:
+        y_src, _ = librosa.load(str(active_vocal_file), sr=sr, mono=True, duration=duration_seconds)
         if source_bpm and source_bpm > 0 and abs(source_bpm - target_bpm) > 1.0:
             rate = max(0.6, min(1.5, target_bpm / source_bpm))
             y_src = librosa.effects.time_stretch(y_src, rate=rate)
         copy_len = min(len(y_src), n_samples)
         if copy_len > 0:
-            # High-pass emphasize vocal range when keeping vocal over new beat
-            gain = 0.42 if vocal_mode == "keep_vocal" else 0.3
-            mix[:copy_len, 0] += y_src[:copy_len] * gain
-            mix[:copy_len, 1] += y_src[:copy_len] * gain
+            vocal_sig = y_src[:copy_len]
+            if not using_clean_stem:
+                # High-pass at 250Hz to avoid sub/kick clash when clean vocal stem is unavailable
+                sos = signal.butter(4, 250.0, btype="highpass", fs=sr, output="sos")
+                vocal_sig = signal.sosfilt(sos, vocal_sig)
+                gain = 0.42 if vocal_mode == "keep_vocal" else 0.30
+            else:
+                gain = 0.62 if vocal_mode == "keep_vocal" else 0.48
+            mix[:copy_len, 0] += vocal_sig * gain
+            mix[:copy_len, 1] += vocal_sig * gain
 
     peak = float(np.max(np.abs(mix)))
     if peak > 0.95:
@@ -500,6 +520,7 @@ def render_remix_audio(
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(out_wav), mix, sr, subtype="PCM_16")
     meta = extract_metadata_and_waveform(out_wav)
+    meta["vocal_source_used"] = vocal_source_used
     return meta
 
 
@@ -554,6 +575,83 @@ def run_ffmpeg_master_and_export(
         raise RuntimeError(f"FFmpeg export lỗi: {proc.stderr[-500:]}")
 
     info = sf.info(str(output_path))
+    return {
+        "file_size_bytes": output_path.stat().st_size,
+        "duration_seconds": round(float(info.duration), 3),
+        "sample_rate": int(info.samplerate),
+    }
+
+
+def render_multitrack_timeline(
+    clips: list[dict[str, Any]],
+    output_path: Path,
+    out_format: str = "wav",
+) -> dict[str, Any]:
+    """Render non-destructive multi-track timeline clips using FFmpeg filter_complex."""
+    if not clips:
+        raise ValueError("Không có clip hợp lệ nào để render.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-y"]
+    filter_parts: list[str] = []
+    mix_inputs: list[str] = []
+
+    for idx, c in enumerate(clips):
+        src_path = Path(c["path"])
+        if not src_path.exists():
+            raise FileNotFoundError(f"Không tìm thấy nguồn audio: {src_path.name}")
+        cmd.extend(["-i", str(src_path)])
+
+        c_start = max(0.0, float(c.get("clip_start", 0.0)))
+        c_end = float(c.get("clip_end", 0.0))
+        if c_end <= c_start:
+            c_end = c_start + max(0.1, float(c.get("duration", 4.0)))
+        dur = c_end - c_start
+
+        delay_ms = max(0, int(float(c.get("timeline_position", 0.0)) * 1000))
+        vol = max(0.0, min(2.0, float(c.get("volume", 0.85))))
+        pan = max(-1.0, min(1.0, float(c.get("pan", 0.0))))
+        left_g = round(min(1.0, 1.0 - pan) * vol, 3)
+        right_g = round(min(1.0, 1.0 + pan) * vol, 3)
+        fade_in = max(0.0, min(dur / 2.0, float(c.get("fade_in", 0.0))))
+        fade_out = max(0.0, min(dur / 2.0, float(c.get("fade_out", 0.0))))
+
+        chain = [f"[{idx}:a]atrim=start={c_start:.3f}:end={c_end:.3f}", "asetpts=PTS-STARTPTS", "aformat=channel_layouts=stereo:sample_rates=44100"]
+        if fade_in > 0.01:
+            chain.append(f"afade=t=in:st=0:d={fade_in:.3f}")
+        if fade_out > 0.01:
+            chain.append(f"afade=t=out:st={max(0.0, dur - fade_out):.3f}:d={fade_out:.3f}")
+        chain.append(f"pan=stereo|c0={left_g}*c0|c1={right_g}*c1")
+        if delay_ms > 0:
+            chain.append(f"adelay={delay_ms}|{delay_ms}")
+
+        label = f"a{idx}"
+        filter_parts.append(",".join(chain) + f"[{label}]")
+        mix_inputs.append(f"[{label}]")
+
+    if len(mix_inputs) == 1:
+        filter_parts.append(f"{mix_inputs[0]}alimiter=limit=0.95[outa]")
+    else:
+        filter_parts.append(f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0,alimiter=limit=0.95[outa]")
+
+    cmd.extend(["-filter_complex", ";".join(filter_parts), "-map", "[outa]", "-ar", "44100"])
+    if out_format == "mp3":
+        cmd.extend(["-c:a", "libmp3lame", "-b:a", "320k"])
+    else:
+        cmd.extend(["-c:a", "pcm_s16le"])
+    cmd.append(str(output_path))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg multi-track render lỗi: {proc.stderr[-500:]}")
+
+    if not output_path.exists() or output_path.stat().st_size == 0:
+        raise RuntimeError("File đầu ra rỗng sau khi render.")
+
+    info = sf.info(str(output_path))
+    if info.duration <= 0:
+        raise RuntimeError("Thời lượng file đầu ra không hợp lệ.")
+
     return {
         "file_size_bytes": output_path.stat().st_size,
         "duration_seconds": round(float(info.duration), 3),

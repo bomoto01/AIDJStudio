@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import analysis, assistant, auth, export, generator, jobs, library, mixer, projects, remix, stems, tracks
+from app.api import analysis, assistant, auth, editor, export, generator, jobs, library, mixer, projects, remix, stems, tracks
 from app.core.config import get_settings
 from app.core.database import Base, engine
 
@@ -41,6 +41,7 @@ app.include_router(stems.router)
 app.include_router(library.router)
 app.include_router(generator.router)
 app.include_router(remix.router)
+app.include_router(editor.router)
 app.include_router(mixer.router)
 app.include_router(assistant.router)
 app.include_router(export.router)

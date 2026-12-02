@@ -176,3 +176,113 @@ def test_full_e2e_audio_production_pipeline():
         dl_resp = client.get(dl_path)
         assert dl_resp.status_code == 200
         assert len(dl_resp.content) == exp["file_size_bytes"]
+
+        # 11. Async Multi-Track Render Engine (POST /api/editor/render + Job Polling)
+        import time
+        ed_resp = client.post(
+            "/api/editor/render",
+            headers=headers,
+            json={
+                "project_id": project_id,
+                "output_format": "wav",
+                "tracks": [
+                    {
+                        "track_id": "t1",
+                        "name": "Clip 1",
+                        "volume": 0.9,
+                        "pan": -0.2,
+                        "muted": False,
+                        "solo": False,
+                        "fade_in": 0.2,
+                        "fade_out": 0.2,
+                        "clips": [
+                            {
+                                "id": "c1",
+                                "label": "Remix Cut",
+                                "source_type": "remix_version",
+                                "source_id": remix_id,
+                                "clip_start": 0.0,
+                                "clip_end": 2.0,
+                                "timeline_position": 0.0,
+                                "duration": 2.0,
+                            }
+                        ],
+                    },
+                    {
+                        "track_id": "t2",
+                        "name": "Clip 2",
+                        "volume": 0.8,
+                        "pan": 0.2,
+                        "muted": False,
+                        "solo": False,
+                        "fade_in": 0.1,
+                        "fade_out": 0.1,
+                        "clips": [
+                            {
+                                "id": "c2",
+                                "label": "Source Overlay",
+                                "source_type": "source_track",
+                                "source_id": track_id,
+                                "clip_start": 0.0,
+                                "clip_end": 2.0,
+                                "timeline_position": 1.0,
+                                "duration": 2.0,
+                            }
+                        ],
+                    },
+                ],
+            },
+        )
+        assert ed_resp.status_code == 202
+        job_id = ed_resp.json()["job_id"]
+        job_data = None
+        for _ in range(30):
+            jr = client.get(f"/api/system/jobs/{job_id}", headers=headers)
+            assert jr.status_code == 200
+            job_data = jr.json()
+            if job_data["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.3)
+        assert job_data is not None
+        assert job_data["status"] == "completed", job_data.get("error_message")
+        assert job_data["result"]["duration_seconds"] >= 2.8
+        assert job_data["result"]["file_size_bytes"] > 10000
+
+        # 12. Vocal Stem Integration in Remix Producer
+        from app.core.database import SessionLocal
+        from app.models.entities import Stem
+        from app.services.storage import StorageService
+        storage = StorageService()
+        stem_key = f"projects/{project_id}/stems/{track_id}_vocal.wav"
+        storage.save_bytes(stem_key, _make_test_wav_bytes(duration_sec=4.0, bpm=140.0), "audio/wav")
+        with SessionLocal() as db:
+            db.add(
+                Stem(
+                    track_id=track_id,
+                    stem_type="vocal",
+                    storage_key=stem_key,
+                    file_size_bytes=1000,
+                    duration_seconds=4.0,
+                    provider="test_cloud_demucs",
+                    status="completed",
+                )
+            )
+            db.commit()
+
+        rm_stem_resp = client.post(
+            "/api/remix/create",
+            headers=headers,
+            json={
+                "project_id": project_id,
+                "source_track_id": track_id,
+                "name": "Clean Vocal Stem Remix",
+                "genre": "vinahouse",
+                "bpm": 140.0,
+                "musical_key": "Am",
+                "target_duration_seconds": 8.0,
+                "vocal_mode": "keep_vocal",
+                "melody_mode": "ai_lead",
+            },
+        )
+        assert rm_stem_resp.status_code == 201
+        assert rm_stem_resp.json()["output_duration_seconds"] >= 7.5

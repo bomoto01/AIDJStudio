@@ -782,6 +782,14 @@ export default function StudioWorkspacePage() {
 
           {activeTab === "editor" && (
             <MultiTrackEditor
+              projectId={projectId}
+              defaultSource={
+                activeRemixId
+                  ? { sourceType: "remix_version", sourceId: activeRemixId }
+                  : activeTrackId
+                  ? { sourceType: "source_track", sourceId: activeTrackId }
+                  : null
+              }
               onSaveState={(tracksState) =>
                 runAction("Đang lưu trạng thái Timeline...", async () => {
                   await api.updateProject(projectId, { editor_state: { tracks: tracksState } });

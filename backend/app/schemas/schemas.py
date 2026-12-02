@@ -124,3 +124,34 @@ class TrackImportUrlRequest(BaseModel):
 class TrackSearchRequest(BaseModel):
     query: str = Field(min_length=1, max_length=200)
 
+
+class EditorClipRenderConfig(BaseModel):
+    id: str
+    label: str = ""
+    source_type: Literal["source_track", "remix_version", "sample_asset"] = "remix_version"
+    source_id: str
+    clip_start: float = Field(default=0.0, ge=0.0)
+    clip_end: float = Field(default=0.0, ge=0.0)
+    timeline_position: float = Field(default=0.0, ge=0.0)
+    duration: float = Field(default=4.0, gt=0.0)
+
+
+class EditorTrackRenderConfig(BaseModel):
+    track_id: str
+    name: str
+    volume: float = Field(default=0.85, ge=0.0, le=2.0)
+    pan: float = Field(default=0.0, ge=-1.0, le=1.0)
+    muted: bool = False
+    solo: bool = False
+    fade_in: float = Field(default=0.0, ge=0.0, le=30.0)
+    fade_out: float = Field(default=0.0, ge=0.0, le=30.0)
+    clips: list[EditorClipRenderConfig] = Field(default_factory=list)
+
+
+class EditorRenderRequest(BaseModel):
+    project_id: str
+    output_format: Literal["mp3", "wav"] = "wav"
+    tracks: list[EditorTrackRenderConfig]
+    idempotency_key: str | None = None
+
+

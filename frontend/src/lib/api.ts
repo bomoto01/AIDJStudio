@@ -53,6 +53,12 @@ export const api = {
     request<any>("/api/system/settings", { method: "PUT", body: JSON.stringify({ settings }) }),
   cancelJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/cancel`, { method: "POST" }),
   retryJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/retry`, { method: "POST" }),
+  getJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}`),
+  renderTimeline: (payload: Record<string, any>) =>
+    request<{ job_id: string; status: string; progress: number; result?: any; error_message?: string }>("/api/editor/render", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   listProjects: (includeArchived = false) =>
     request<{ items: any[] }>(`/api/projects?include_archived=${includeArchived}`),

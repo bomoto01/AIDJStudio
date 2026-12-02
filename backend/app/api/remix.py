@@ -15,6 +15,7 @@ from app.models.entities import (
     RemixTrack,
     RemixVersion,
     SourceTrack,
+    Stem,
     UsageLog,
 )
 from app.schemas.schemas import RemixCreateRequest
@@ -105,11 +106,23 @@ def create_and_render_remix(
 
     storage = StorageService()
     source_path = None
+    vocal_stem_path = None
     source_bpm = None
     if body.source_track_id:
         src = db.query(SourceTrack).filter(SourceTrack.id == body.source_track_id).first()
         if src:
             source_path = storage.ensure_local_copy(src.storage_key)
+            vocal_stem = (
+                db.query(Stem)
+                .filter(Stem.track_id == src.id, Stem.stem_type == "vocal", Stem.status == "completed")
+                .order_by(Stem.created_at.desc())
+                .first()
+            )
+            if vocal_stem:
+                try:
+                    vocal_stem_path = storage.ensure_local_copy(vocal_stem.storage_key)
+                except FileNotFoundError:
+                    vocal_stem_path = None
             analysis = (
                 db.query(AudioAnalysis)
                 .filter(AudioAnalysis.track_id == src.id)
@@ -136,6 +149,7 @@ def create_and_render_remix(
         vocal_mode=body.vocal_mode,
         melody_mode=body.melody_mode,
         sections=sections_cfg,
+        vocal_stem_path=vocal_stem_path,
     )
     storage.save_file(out_key, out_path, "audio/wav")
 
@@ -154,7 +168,7 @@ def create_and_render_remix(
         output_storage_key=out_key,
         output_duration_seconds=render_meta["duration_seconds"],
         waveform_peaks=render_meta["waveform_peaks"],
-        config={"arrangement": sections_cfg},
+        config={"arrangement": sections_cfg, "vocal_source_used": render_meta.get("vocal_source_used", "instrumental")},
     )
     db.add(rv)
     db.flush()
@@ -190,7 +204,18 @@ def create_and_render_remix(
                 volume=vol,
                 muted=(role == "vocal" and body.vocal_mode == "instrumental"),
                 effects={"eq_low": 0, "eq_mid": 0, "eq_high": 0, "reverb": 0.15, "sidechain": 0.6},
-                clips=[{"id": str(uuid.uuid4()), "start": 0.0, "duration": render_meta["duration_seconds"], "label": t_name}],
+                clips=[
+                    {
+                        "id": str(uuid.uuid4()),
+                        "start": 0.0,
+                        "duration": render_meta["duration_seconds"],
+                        "clip_start": 0.0,
+                        "clip_end": render_meta["duration_seconds"],
+                        "source_type": "remix_version",
+                        "source_id": rv.id,
+                        "label": t_name,
+                    }
+                ],
             )
         )
 

@@ -10,7 +10,16 @@ export interface EditorTrack {
   solo: boolean;
   fadeIn: number;
   fadeOut: number;
-  clips: { id: string; start: number; duration: number; label: string }[];
+  clips: {
+    id: string;
+    start: number;
+    duration: number;
+    clip_start?: number;
+    clip_end?: number;
+    source_type?: "source_track" | "remix_version" | "sample_asset";
+    source_id?: string;
+    label: string;
+  }[];
 }
 
 interface StudioState {

@@ -66,6 +66,29 @@ def system_overview(
     }
 
 
+@router.get("/jobs/{job_id}")
+def get_job_status(
+    job_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    job = db.query(AudioJob).filter(AudioJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ.")
+    return {
+        "id": job.id,
+        "project_id": job.project_id,
+        "job_type": job.job_type,
+        "status": job.status,
+        "progress": job.progress,
+        "result": job.result or {},
+        "error_message": job.error_message,
+        "retries": job.retries,
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+    }
+
+
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(
     job_id: str,
