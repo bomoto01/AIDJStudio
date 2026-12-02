@@ -77,6 +77,9 @@ export default function StudioWorkspacePage() {
   const [libGenre, setLibGenre] = useState("");
   const [refProfileName, setRefProfileName] = useState("");
   const [selectedRefProfileId, setSelectedRefProfileId] = useState("");
+  const [editBpm, setEditBpm] = useState("");
+  const [editKey, setEditKey] = useState("");
+  const [editOffset, setEditOffset] = useState("");
 
   useEffect(() => {
     if (!getToken()) router.push("/login");
@@ -493,35 +496,60 @@ export default function StudioWorkspacePage() {
 
           {activeTab === "analysis" && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between rounded-xl border border-studio-border bg-studio-panel p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-studio-border bg-studio-panel p-4">
                 <div>
                   <h2 className="text-base font-bold text-white">Phân Tích Nhạc & Cấu Trúc Bài Hát</h2>
-                  <p className="text-xs text-slate-400">Librosa MIR: BPM, Key, Beat Grid, Chord, Mood, Energy, Song Structure.</p>
+                  <p className="text-xs text-slate-400">Librosa MIR: BPM, Key, Beat Grid, Downbeat, Energy Curve, Song Structure.</p>
                 </div>
-                <button
-                  disabled={!activeTrackId}
-                  onClick={() =>
-                    runAction("Đang phân tích BPM, Key, Hợp âm & Cấu trúc...", async () => {
-                      if (!activeTrackId) return;
-                      await api.analyzeTrack(activeTrackId);
-                      await refetchAnalysis();
-                    })
-                  }
-                  className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
-                >
-                  Chạy Phân Tích AI
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={!activeTrackId}
+                    onClick={() =>
+                      runAction("Đang phân tích BPM, Key, Hợp âm & Cấu trúc...", async () => {
+                        if (!activeTrackId) return;
+                        await api.analyzeTrack(activeTrackId, false);
+                        await refetchAnalysis();
+                      })
+                    }
+                    className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                  >
+                    Chạy Phân Tích AI
+                  </button>
+                  <button
+                    disabled={!activeTrackId}
+                    onClick={() =>
+                      runAction("Đang phân tích lại toàn bộ...", async () => {
+                        if (!activeTrackId) return;
+                        await api.analyzeTrack(activeTrackId, true);
+                        await refetchAnalysis();
+                      })
+                    }
+                    className="rounded-lg border border-studio-border px-3 py-2 text-xs text-slate-300 hover:border-studio-cyan disabled:opacity-40"
+                  >
+                    Phân Tích Lại
+                  </button>
+                </div>
               </div>
 
               {analysisData?.analysis ? (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
-                      <div className="text-[11px] text-slate-400">BPM</div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>BPM</span>
+                        <span className="text-[10px] text-studio-cyan">
+                          {analysisData.analysis.is_bpm_manual ? "Thủ công" : `Auto (${Math.round((analysisData.analysis.bpm_confidence || 0) * 100)}%)`}
+                        </span>
+                      </div>
                       <div className="font-mono text-xl font-bold text-studio-cyan">{analysisData.analysis.bpm}</div>
                     </div>
                     <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
-                      <div className="text-[11px] text-slate-400">Key / Scale</div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-400">
+                        <span>Key / Scale</span>
+                        <span className="text-[10px] text-studio-violet">
+                          {analysisData.analysis.is_key_manual ? "Thủ công" : `Auto (${Math.round((analysisData.analysis.key_confidence || 0) * 100)}%)`}
+                        </span>
+                      </div>
                       <div className="font-mono text-xl font-bold text-studio-violet">{analysisData.analysis.musical_key}</div>
                     </div>
                     <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
@@ -538,8 +566,74 @@ export default function StudioWorkspacePage() {
                     </div>
                   </div>
 
+                  {/* Manual BPM / Key / Offset Override */}
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-studio-border bg-studio-panel p-3 text-xs">
+                    <span className="font-semibold text-slate-300">Chỉnh sửa thủ công:</span>
+                    <input
+                      type="number"
+                      placeholder={`BPM (${analysisData.analysis.bpm})`}
+                      value={editBpm}
+                      onChange={(e) => setEditBpm(e.target.value)}
+                      className="w-28 rounded border border-studio-border bg-[#0b0f18] px-2 py-1 font-mono text-white"
+                    />
+                    <input
+                      placeholder={`Key (${analysisData.analysis.musical_key})`}
+                      value={editKey}
+                      onChange={(e) => setEditKey(e.target.value)}
+                      className="w-24 rounded border border-studio-border bg-[#0b0f18] px-2 py-1 font-mono text-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder={`Offset (${analysisData.analysis.beat_offset_seconds || 0}s)`}
+                      value={editOffset}
+                      onChange={(e) => setEditOffset(e.target.value)}
+                      className="w-28 rounded border border-studio-border bg-[#0b0f18] px-2 py-1 font-mono text-white"
+                    />
+                    <button
+                      onClick={() =>
+                        runAction("Đang lưu chỉnh sửa BPM/Key...", async () => {
+                          if (!activeTrackId) return;
+                          await api.overrideAnalysis(activeTrackId, {
+                            bpm: editBpm ? Number(editBpm) : undefined,
+                            musical_key: editKey.trim() || undefined,
+                            beat_offset_seconds: editOffset ? Number(editOffset) : undefined,
+                          });
+                          setEditBpm("");
+                          setEditKey("");
+                          setEditOffset("");
+                          await refetchAnalysis();
+                        })
+                      }
+                      className="rounded bg-studio-violet px-3 py-1 font-semibold text-white"
+                    >
+                      Lưu Chỉnh Sửa
+                    </button>
+                  </div>
+
+                  {/* Energy Curve */}
+                  {(analysisData.analysis.analysis_meta?.energy_curve || []).length > 0 && (
+                    <div className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
+                      <h3 className="text-xs font-bold uppercase text-slate-300">Biểu Đồ Năng Lượng (Energy Curve)</h3>
+                      <div className="flex h-12 items-end gap-[2px] rounded bg-[#0b0f18] p-1">
+                        {analysisData.analysis.analysis_meta.energy_curve.map((val: number, idx: number) => (
+                          <div
+                            key={idx}
+                            className="flex-1 rounded-t bg-gradient-to-t from-studio-cyan to-studio-violet"
+                            style={{ height: `${Math.max(8, Math.round(val * 100))}%` }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
-                    <h3 className="text-xs font-bold uppercase text-slate-300">Cấu Trúc Bài Hát (Timeline Segments)</h3>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-xs font-bold uppercase text-slate-300">Cấu Trúc Bài Hát (Timeline Segments)</h3>
+                      <span className="text-[10px] text-slate-400">
+                        Nguồn: {analysisData.analysis.analysis_meta?.structure_source || "rms_energy_heuristic"}
+                      </span>
+                    </div>
                     <div className="flex flex-wrap gap-2">
                       {analysisData.analysis.segments.map((seg: any) => (
                         <div key={seg.id} className="rounded-lg border border-studio-cyan/30 bg-[#0b0f18] px-3 py-2 text-xs">
@@ -576,7 +670,7 @@ export default function StudioWorkspacePage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-base font-bold text-white">Tách Stem Cloud (Vocal, Drums, Bass, Other)</h2>
-                  <p className="text-xs text-slate-400">Adapter chuẩn Cloud-first: Chỉ xử lý trên Cloud GPU Worker / Hugging Face miễn phí.</p>
+                  <p className="text-xs text-slate-400">Adapter chuẩn Cloud-first: Chỉ xử lý trên Cloud GPU Worker (Demucs).</p>
                 </div>
                 <button
                   disabled={!activeTrackId}
@@ -593,9 +687,22 @@ export default function StudioWorkspacePage() {
                 </button>
               </div>
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
-                <div className="font-bold">Trạng thái Adapter: {stemsData?.adapter?.status || "PENDING_CONFIGURATION"}</div>
+                <div className="font-bold">Trạng thái Adapter: {stemsData?.adapter?.status || "not_configured"}</div>
                 <p className="mt-1">{stemsData?.adapter?.detail}</p>
               </div>
+              {(stemsData?.items || []).length > 0 && (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {stemsData.items.map((st: any) => (
+                    <div key={st.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold uppercase text-studio-cyan">{st.stem_type}</span>
+                        <span className="font-mono text-[10px] text-slate-400">{st.provider}</span>
+                      </div>
+                      <audio controls src={st.stream_url} className="w-full h-8" />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

@@ -24,6 +24,8 @@ interface DeckGraph {
   filter: BiquadFilterNode;
   delay: DelayNode;
   feedback: GainNode;
+  reverb: ConvolverNode;
+  reverbWet: GainNode;
   dryGain: GainNode;
   wetGain: GainNode;
   outGain: GainNode;
@@ -47,6 +49,18 @@ function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = (sec % 60).toFixed(1).padStart(4, "0");
   return `${String(m).padStart(2, "0")}:${s}`;
+}
+
+function createSyntheticImpulse(ctx: AudioContext, durationSec = 1.4, decay = 2.6): AudioBuffer {
+  const len = Math.floor(ctx.sampleRate * durationSec);
+  const impulse = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+    }
+  }
+  return impulse;
 }
 
 function buildDeckGraph(audioEl: HTMLAudioElement): DeckGraph {
@@ -99,6 +113,12 @@ function buildDeckGraph(audioEl: HTMLAudioElement): DeckGraph {
   const wetGain = ctx.createGain();
   wetGain.gain.value = 0.0;
 
+  const reverb = ctx.createConvolver();
+  reverb.buffer = createSyntheticImpulse(ctx);
+
+  const reverbWet = ctx.createGain();
+  reverbWet.gain.value = 0.0;
+
   const outGain = ctx.createGain();
   outGain.gain.value = 0.85;
 
@@ -116,9 +136,13 @@ function buildDeckGraph(audioEl: HTMLAudioElement): DeckGraph {
   delay.connect(wetGain);
   wetGain.connect(outGain);
 
+  filter.connect(reverb);
+  reverb.connect(reverbWet);
+  reverbWet.connect(outGain);
+
   outGain.connect(ctx.destination);
 
-  return { ctx, source, lowEq, midEq, highEq, filter, delay, feedback, dryGain, wetGain, outGain };
+  return { ctx, source, lowEq, midEq, highEq, filter, delay, feedback, reverb, reverbWet, dryGain, wetGain, outGain };
 }
 
 function disconnectDeckGraph(graph: DeckGraph | null) {
@@ -130,6 +154,8 @@ function disconnectDeckGraph(graph: DeckGraph | null) {
     graph.filter.disconnect();
     graph.delay.disconnect();
     graph.feedback.disconnect();
+    graph.reverb.disconnect();
+    graph.reverbWet.disconnect();
     graph.dryGain.disconnect();
     graph.wetGain.disconnect();
     graph.outGain.disconnect();
@@ -177,6 +203,14 @@ export function DjMixerPanel({
   const [echoBypassB, setEchoBypassB] = useState(true);
   const [echoWetB, setEchoWetB] = useState(0.35);
 
+  const [reverbBypassA, setReverbBypassA] = useState(true);
+  const [reverbWetValA, setReverbWetValA] = useState(0.25);
+  const [reverbBypassB, setReverbBypassB] = useState(true);
+  const [reverbWetValB, setReverbWetValB] = useState(0.25);
+
+  const [manualBpmA, setManualBpmA] = useState<string>("");
+  const [manualBpmB, setManualBpmB] = useState<string>("");
+
   // Compatible track finder state
   const [mixQuery, setMixQuery] = useState("");
   const [compatibleItems, setCompatibleItems] = useState<any[]>([]);
@@ -215,8 +249,9 @@ export function DjMixerPanel({
     const g = graphARef.current;
     if (!g) return;
     const now = g.ctx.currentTime;
-    const cfGainA = Math.min(1, (1 - crossfader) * 2);
-    g.outGain.gain.setTargetAtTime(Math.max(0, Math.min(1.5, volA * cfGainA * masterVol)), now, 0.015);
+    // Equal-power crossfader curve
+    const cfGainA = Math.cos(crossfader * (Math.PI / 2));
+    g.outGain.gain.setTargetAtTime(Math.max(0, Math.min(1.2, volA * cfGainA * masterVol)), now, 0.015);
     g.lowEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqA.low)), now, 0.015);
     g.midEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqA.mid)), now, 0.015);
     g.highEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqA.high)), now, 0.015);
@@ -228,10 +263,12 @@ export function DjMixerPanel({
     }
     const wet = echoBypassA ? 0 : Math.max(0, Math.min(0.85, echoWetA));
     const fb = echoBypassA ? 0 : Math.min(0.6, wet * 0.75);
+    const revWet = reverbBypassA ? 0 : Math.max(0, Math.min(0.8, reverbWetValA));
     g.wetGain.gain.setTargetAtTime(wet, now, 0.02);
-    g.dryGain.gain.setTargetAtTime(1 - wet * 0.35, now, 0.02);
+    g.reverbWet.gain.setTargetAtTime(revWet, now, 0.02);
+    g.dryGain.gain.setTargetAtTime(Math.max(0.3, 1 - wet * 0.3 - revWet * 0.25), now, 0.02);
     g.feedback.gain.setTargetAtTime(fb, now, 0.02);
-  }, [volA, crossfader, masterVol, rateA, loopA, eqA, filterModeA, filterFreqA, echoBypassA, echoWetA]);
+  }, [volA, crossfader, masterVol, rateA, loopA, eqA, filterModeA, filterFreqA, echoBypassA, echoWetA, reverbBypassA, reverbWetValA]);
 
   useEffect(() => {
     const el = audioBRef.current;
@@ -243,8 +280,9 @@ export function DjMixerPanel({
     const g = graphBRef.current;
     if (!g) return;
     const now = g.ctx.currentTime;
-    const cfGainB = Math.min(1, crossfader * 2);
-    g.outGain.gain.setTargetAtTime(Math.max(0, Math.min(1.5, volB * cfGainB * masterVol)), now, 0.015);
+    // Equal-power crossfader curve
+    const cfGainB = Math.sin(crossfader * (Math.PI / 2));
+    g.outGain.gain.setTargetAtTime(Math.max(0, Math.min(1.2, volB * cfGainB * masterVol)), now, 0.015);
     g.lowEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqB.low)), now, 0.015);
     g.midEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqB.mid)), now, 0.015);
     g.highEq.gain.setTargetAtTime(Math.max(-12, Math.min(12, eqB.high)), now, 0.015);
@@ -256,13 +294,17 @@ export function DjMixerPanel({
     }
     const wet = echoBypassB ? 0 : Math.max(0, Math.min(0.85, echoWetB));
     const fb = echoBypassB ? 0 : Math.min(0.6, wet * 0.75);
+    const revWet = reverbBypassB ? 0 : Math.max(0, Math.min(0.8, reverbWetValB));
     g.wetGain.gain.setTargetAtTime(wet, now, 0.02);
-    g.dryGain.gain.setTargetAtTime(1 - wet * 0.35, now, 0.02);
+    g.reverbWet.gain.setTargetAtTime(revWet, now, 0.02);
+    g.dryGain.gain.setTargetAtTime(Math.max(0.3, 1 - wet * 0.3 - revWet * 0.25), now, 0.02);
     g.feedback.gain.setTargetAtTime(fb, now, 0.02);
-  }, [volB, crossfader, masterVol, rateB, loopB, eqB, filterModeB, filterFreqB, echoBypassB, echoWetB]);
+  }, [volB, crossfader, masterVol, rateB, loopB, eqB, filterModeB, filterFreqB, echoBypassB, echoWetB, reverbBypassB, reverbWetValB]);
 
   const srcA = sources.find((s) => s.id === deckATrack);
   const srcB = sources.find((s) => s.id === deckBTrack);
+  const effBpmA = Number(manualBpmA) > 0 ? Number(manualBpmA) : srcA?.bpm || 0;
+  const effBpmB = Number(manualBpmB) > 0 ? Number(manualBpmB) : srcB?.bpm || 0;
 
   const toggleDeck = async (deck: "A" | "B") => {
     const el = deck === "A" ? audioARef.current : audioBRef.current;
@@ -286,8 +328,24 @@ export function DjMixerPanel({
   };
 
   const syncBpm = () => {
-    if (srcA?.bpm && srcB?.bpm && srcB.bpm > 0) {
-      setRateB(Number((srcA.bpm / srcB.bpm).toFixed(3)));
+    if (effBpmA > 0 && effBpmB > 0) {
+      setRateB(Number(Math.max(0.75, Math.min(1.35, (effBpmA * rateA) / effBpmB)).toFixed(3)));
+    }
+  };
+
+  const resetEffects = (deck: "A" | "B") => {
+    if (deck === "A") {
+      setEqA({ low: 0, mid: 0, high: 0 });
+      setFilterModeA("bypass");
+      setEchoBypassA(true);
+      setReverbBypassA(true);
+      setRateA(1.0);
+    } else {
+      setEqB({ low: 0, mid: 0, high: 0 });
+      setFilterModeB("bypass");
+      setEchoBypassB(true);
+      setReverbBypassB(true);
+      setRateB(1.0);
     }
   };
 
@@ -360,7 +418,16 @@ export function DjMixerPanel({
               <div className="truncate text-sm font-semibold text-white max-w-[180px]">{srcA?.label || "Trống"}</div>
             </div>
             <div className="text-right font-mono">
-              <div className="text-lg font-bold text-white">{srcA?.bpm ? (srcA.bpm * rateA).toFixed(1) : "000.0"}</div>
+              <div className="flex items-center justify-end gap-1">
+                <input
+                  type="number"
+                  placeholder={srcA?.bpm ? String(srcA.bpm) : "BPM"}
+                  value={manualBpmA}
+                  onChange={(e) => setManualBpmA(e.target.value)}
+                  className="w-16 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-right text-sm font-bold text-white"
+                  title="Chỉnh BPM thủ công cho Deck A"
+                />
+              </div>
               <div className="text-[10px] text-studio-cyan">{srcA?.musicalKey || "Am"} • {formatTime(timeA)} / {formatTime(durA)}</div>
             </div>
           </div>
@@ -499,12 +566,24 @@ export function DjMixerPanel({
               <input type="checkbox" checked={!echoBypassA} onChange={(e) => setEchoBypassA(!e.target.checked)} />
             </label>
             <label className="flex items-center justify-between text-slate-300">
+              <span>Reverb A</span>
+              <input type="checkbox" checked={!reverbBypassA} onChange={(e) => setReverbBypassA(!e.target.checked)} />
+            </label>
+            <label className="flex items-center justify-between text-slate-300">
               <span>Echo B</span>
               <input type="checkbox" checked={!echoBypassB} onChange={(e) => setEchoBypassB(!e.target.checked)} />
             </label>
-            <button onClick={syncBpm} className="flex w-full items-center justify-center gap-1 rounded bg-studio-amber py-1.5 text-[11px] font-bold text-slate-950">
+            <label className="flex items-center justify-between text-slate-300">
+              <span>Reverb B</span>
+              <input type="checkbox" checked={!reverbBypassB} onChange={(e) => setReverbBypassB(!e.target.checked)} />
+            </label>
+            <button onClick={syncBpm} disabled={!effBpmA || !effBpmB} className="flex w-full items-center justify-center gap-1 rounded bg-studio-amber py-1.5 text-[11px] font-bold text-slate-950 disabled:opacity-40">
               <Zap className="h-3.5 w-3.5" /> SYNC BPM
             </button>
+            <div className="flex gap-1">
+              <button onClick={() => resetEffects("A")} className="flex-1 rounded border border-studio-border py-1 text-[9px] text-slate-300 hover:text-white">Reset A</button>
+              <button onClick={() => resetEffects("B")} className="flex-1 rounded border border-studio-border py-1 text-[9px] text-slate-300 hover:text-white">Reset B</button>
+            </div>
           </div>
         </div>
 
@@ -516,7 +595,16 @@ export function DjMixerPanel({
               <div className="truncate text-sm font-semibold text-white max-w-[180px]">{srcB?.label || "Trống"}</div>
             </div>
             <div className="text-right font-mono">
-              <div className="text-lg font-bold text-white">{srcB?.bpm ? (srcB.bpm * rateB).toFixed(1) : "000.0"}</div>
+              <div className="flex items-center justify-end gap-1">
+                <input
+                  type="number"
+                  placeholder={srcB?.bpm ? String(srcB.bpm) : "BPM"}
+                  value={manualBpmB}
+                  onChange={(e) => setManualBpmB(e.target.value)}
+                  className="w-16 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-right text-sm font-bold text-white"
+                  title="Chỉnh BPM thủ công cho Deck B"
+                />
+              </div>
               <div className="text-[10px] text-studio-violet">{srcB?.musicalKey || "Am"} • {formatTime(timeB)} / {formatTime(durB)}</div>
             </div>
           </div>

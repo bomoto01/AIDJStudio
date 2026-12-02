@@ -180,4 +180,10 @@ class CompatibleMixRequest(BaseModel):
     query: str = ""
 
 
+class AnalysisOverrideRequest(BaseModel):
+    bpm: float | None = Field(default=None, ge=40.0, le=240.0)
+    musical_key: str | None = Field(default=None, max_length=24)
+    beat_offset_seconds: float | None = Field(default=None, ge=-5.0, le=5.0)
+
+
 

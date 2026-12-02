@@ -90,27 +90,39 @@ def extract_metadata_and_waveform(file_path: Path, num_peaks: int = 160) -> dict
     }
 
 
-def _estimate_key(y: np.ndarray, sr: int) -> tuple[str, str]:
+def _estimate_key(y: np.ndarray, sr: int) -> tuple[str, str, float]:
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
     chroma_mean = np.mean(chroma, axis=1)
+    if float(np.std(chroma_mean)) < 1e-6:
+        return "Unknown", "unknown", 0.0
     best_score = -1e9
-    best_key = "A"
-    best_scale = "minor"
+    best_key = "Unknown"
+    best_scale = "unknown"
 
     for i in range(12):
         maj_rot = np.roll(MAJOR_PROFILE, i)
         min_rot = np.roll(MINOR_PROFILE, i)
         maj_corr = float(np.corrcoef(chroma_mean, maj_rot)[0, 1])
         min_corr = float(np.corrcoef(chroma_mean, min_rot)[0, 1])
-        if maj_corr > best_score:
+        if not math.isnan(maj_corr) and maj_corr > best_score:
             best_score = maj_corr
             best_key = KEY_NAMES[i]
             best_scale = "major"
-        if min_corr > best_score:
+        if not math.isnan(min_corr) and min_corr > best_score:
             best_score = min_corr
             best_key = f"{KEY_NAMES[i]}m"
             best_scale = "minor"
-    return best_key, best_scale
+
+    if best_score < 0.20:
+        return "Unknown", "unknown", round(max(0.0, best_score), 3)
+    return best_key, best_scale, round(min(1.0, max(0.0, best_score)), 3)
+
+
+def extract_zoomed_waveform(file_path: Path, zoom: int = 1) -> list[float]:
+    """Return downsampled waveform peaks at requested zoom level (1x=160, 2x=320, 4x=640, max 1024)."""
+    num_peaks = min(1024, max(80, 160 * max(1, min(6, zoom))))
+    meta = extract_metadata_and_waveform(file_path, num_peaks=num_peaks)
+    return meta["waveform_peaks"]
 
 
 def _estimate_chords(y: np.ndarray, sr: int, beat_times: list[float]) -> list[dict[str, Any]]:
@@ -183,6 +195,9 @@ def _detect_structure(y: np.ndarray, sr: int, duration: float) -> list[dict[str,
 
 def analyze_audio_file(file_path: Path) -> dict[str, Any]:
     """Perform full DSP/MIR analysis on a real audio file."""
+    info = sf.info(str(file_path))
+    bit_depth = 16 if "16" in (info.subtype_info or "") else (24 if "24" in (info.subtype_info or "") else None)
+
     y, sr = librosa.load(str(file_path), sr=22050, mono=True, duration=180.0)
     if len(y) == 0:
         raise ValueError("Không thể phân tích file âm thanh rỗng.")
@@ -191,27 +206,43 @@ def analyze_audio_file(file_path: Path) -> dict[str, Any]:
     tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
     bpm_val = float(np.asarray(tempo).item()) if np.ndim(tempo) > 0 else float(tempo)
     if bpm_val <= 0 or math.isnan(bpm_val):
-        bpm_val = 128.0
-    bpm_val = round(bpm_val, 2)
+        bpm_val = 0.0
+    else:
+        bpm_val = round(bpm_val, 2)
 
     beat_times = [round(float(t), 3) for t in librosa.frames_to_time(beat_frames, sr=sr)]
     downbeats = beat_times[::4]
     bars = [{"bar": idx + 1, "time": t} for idx, t in enumerate(downbeats)]
     phrases = [{"phrase": idx + 1, "time": t} for idx, t in enumerate(downbeats[::4])]
 
-    # Tempo stability via inter-beat-interval CV
-    if len(beat_times) >= 4:
+    # Tempo stability & BPM confidence
+    if len(beat_times) >= 4 and bpm_val > 0:
         ibis = np.diff(beat_times)
         cv = float(np.std(ibis) / (np.mean(ibis) + 1e-6))
         tempo_stability = round(max(0.0, min(1.0, 1.0 - cv)), 3)
+        bpm_confidence = tempo_stability
     else:
-        tempo_stability = 0.85
+        tempo_stability = 0.0
+        bpm_confidence = 0.0
 
-    musical_key, scale = _estimate_key(y, sr)
+    musical_key, scale, key_confidence = _estimate_key(y, sr)
 
     rms = librosa.feature.rms(y=y)[0]
     rms_mean = float(np.mean(rms))
     energy = round(min(1.0, max(0.05, rms_mean * 3.5)), 3)
+
+    # Energy curve (64 points) & silence detection
+    e_chunk = max(1, len(rms) // 64)
+    rms_max = float(np.max(rms)) + 1e-8
+    energy_curve = [round(float(np.mean(rms[i : i + e_chunk]) / rms_max), 3) for i in range(0, len(rms), e_chunk)][:64]
+    non_silent = librosa.effects.split(y, top_db=35)
+    silence_sections: list[dict[str, float]] = []
+    prev_end = 0.0
+    for s_idx, e_idx in non_silent:
+        st = round(float(s_idx / sr), 2)
+        if st - prev_end >= 0.4:
+            silence_sections.append({"start_time": prev_end, "end_time": st})
+        prev_end = round(float(e_idx / sr), 2)
 
     peak_amp = float(np.max(np.abs(y)))
     peak_db = round(20.0 * math.log10(max(peak_amp, 1e-7)), 2)
@@ -238,7 +269,9 @@ def analyze_audio_file(file_path: Path) -> dict[str, Any]:
 
     return {
         "bpm": bpm_val,
+        "bpm_confidence": bpm_confidence,
         "musical_key": musical_key,
+        "key_confidence": key_confidence,
         "scale": scale,
         "energy": energy,
         "mood": mood,
@@ -247,6 +280,14 @@ def analyze_audio_file(file_path: Path) -> dict[str, Any]:
         "chords": chords,
         "loudness_lufs": loudness_lufs,
         "peak_db": peak_db,
+        "analysis_meta": {
+            "auto_bpm": bpm_val,
+            "auto_key": musical_key,
+            "bit_depth": bit_depth,
+            "energy_curve": energy_curve,
+            "silence_sections": silence_sections,
+            "structure_source": "rms_energy_heuristic",
+        },
         "beat_map": {
             "beats": beat_times,
             "downbeats": downbeats,

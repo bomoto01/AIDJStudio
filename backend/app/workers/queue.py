@@ -138,7 +138,14 @@ def process_claimed_job(
             if is_job_cancelled(db, job.id):
                 return
             res = provider.analyze_audio(local_p)
-            job.result = {"bpm": res["bpm"], "musical_key": res["musical_key"], "energy": res["energy"]}
+            from app.api.analysis import save_analysis_result
+            analysis = save_analysis_result(db, tr.id, res)
+            job.result = {
+                "analysis_id": analysis.id,
+                "bpm": res["bpm"],
+                "musical_key": res["musical_key"],
+                "energy": res["energy"],
+            }
 
         elif job.job_type == "stem_separation":
             if not provider.stem_adapter.is_configured():

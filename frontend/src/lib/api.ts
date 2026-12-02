@@ -100,8 +100,14 @@ export const api = {
     }),
   deleteTrack: (trackId: string) => request<any>(`/api/tracks/${trackId}`, { method: "DELETE" }),
 
-  analyzeTrack: (trackId: string) => request<any>(`/api/analysis/analyze/${trackId}`, { method: "POST" }),
+  analyzeTrack: (trackId: string, force = false) =>
+    request<any>(`/api/analysis/analyze/${trackId}?force=${force}`, { method: "POST" }),
+  enqueueAnalysis: (trackId: string, force = false) =>
+    request<{ job_id: string; status: string }>(`/api/analysis/${trackId}/async?force=${force}`, { method: "POST" }),
   getAnalysis: (trackId: string) => request<{ analysis: any | null }>(`/api/analysis/${trackId}`),
+  overrideAnalysis: (trackId: string, payload: { bpm?: number; musical_key?: string; beat_offset_seconds?: number }) =>
+    request<any>(`/api/analysis/${trackId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  getWaveform: (trackId: string, zoom = 1) => request<any>(`/api/analysis/${trackId}/waveform?zoom=${zoom}`),
   updateSegments: (analysisId: string, segments: any[]) =>
     request<any>(`/api/analysis/${analysisId}/segments`, { method: "PUT", body: JSON.stringify(segments) }),
 
