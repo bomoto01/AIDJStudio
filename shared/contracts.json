@@ -1,0 +1,44 @@
+{
+  "appName": "AI DJ STUDIO",
+  "version": "1.0.0",
+  "genres": [
+    { "id": "vinahouse", "label": "Vinahouse", "bpmRange": [136, 145], "defaultBpm": 140 },
+    { "id": "viet_remix", "label": "Việt Remix", "bpmRange": [128, 138], "defaultBpm": 134 },
+    { "id": "edm", "label": "EDM Festival", "bpmRange": [126, 132], "defaultBpm": 128 },
+    { "id": "house", "label": "House", "bpmRange": [120, 128], "defaultBpm": 124 },
+    { "id": "deep_house", "label": "Deep House", "bpmRange": [118, 124], "defaultBpm": 122 },
+    { "id": "tech_house", "label": "Tech House", "bpmRange": [124, 130], "defaultBpm": 127 },
+    { "id": "progressive_house", "label": "Progressive House", "bpmRange": [124, 130], "defaultBpm": 128 },
+    { "id": "techno", "label": "Techno", "bpmRange": [130, 142], "defaultBpm": 136 },
+    { "id": "trance", "label": "Trance", "bpmRange": [132, 140], "defaultBpm": 138 },
+    { "id": "future_bass", "label": "Future Bass", "bpmRange": [140, 160], "defaultBpm": 150 }
+  ],
+  "capabilityStatus": [
+    "IMPLEMENTED",
+    "PARTIALLY_IMPLEMENTED",
+    "PENDING_CONFIGURATION",
+    "UNAVAILABLE"
+  ],
+  "jobStatus": [
+    "pending",
+    "queued",
+    "processing",
+    "completed",
+    "failed",
+    "cancelled"
+  ],
+  "structureLabels": [
+    "Intro",
+    "Verse",
+    "Pre-Chorus",
+    "Chorus",
+    "Bridge",
+    "Drop",
+    "Outro"
+  ],
+  "sampleCategories": [
+    "Kick", "Snare", "Clap", "Hi-hat", "Percussion",
+    "Bass", "Synth", "Lead", "Pluck", "Pad",
+    "Supersaw", "Riser", "Impact", "Sweep"
+  ]
+}

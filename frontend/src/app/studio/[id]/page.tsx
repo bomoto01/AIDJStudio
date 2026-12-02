@@ -1,0 +1,824 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Activity,
+  ArrowLeft,
+  AudioWaveform,
+  Disc3,
+  Download,
+  History,
+  Layers,
+  Library,
+  Music2,
+  RotateCcw,
+  Save,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+} from "lucide-react";
+import { AiAssistantPanel } from "@/components/AiAssistantPanel";
+import { DjMixerPanel } from "@/components/DjMixerPanel";
+import { MultiTrackEditor } from "@/components/MultiTrackEditor";
+import { WaveformView } from "@/components/WaveformView";
+import { api, getToken } from "@/lib/api";
+import { useStudioStore } from "@/store/studioStore";
+
+const STUDIO_TABS = [
+  { id: "import", label: "Import Nhạc", icon: Upload },
+  { id: "analysis", label: "Phân Tích AI", icon: Activity },
+  { id: "stems", label: "Tách Stem", icon: Layers },
+  { id: "library", label: "Thư Viện Beat", icon: Library },
+  { id: "generator", label: "Tạo Nhạc AI", icon: Music2 },
+  { id: "remix", label: "AI Remix Producer", icon: Sparkles },
+  { id: "editor", label: "Multi-track Editor", icon: AudioWaveform },
+  { id: "mixer", label: "DJ Mixer 2 Deck", icon: Disc3 },
+  { id: "mastering", label: "Mixing & Mastering", icon: Sliders },
+  { id: "export", label: "Export Center", icon: Download },
+];
+
+export default function StudioWorkspacePage() {
+  const { id: projectId } = useParams<{ id: string }>();
+  const router = useRouter();
+  const qc = useQueryClient();
+  const { activeTab, setActiveTab, selectedTrackId, setSelectedTrackId, selectedRemixId, setSelectedRemixId, setEditorTracks } =
+    useStudioStore();
+
+  const [showVersions, setShowVersions] = useState(false);
+  const [busyMsg, setBusyMsg] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+
+  // Form states
+  const [uploadTitle, setUploadTitle] = useState("");
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [genType, setGenType] = useState("full_beat");
+  const [genGenre, setGenGenre] = useState("vinahouse");
+  const [genBpm, setGenBpm] = useState(140);
+  const [genKey, setGenKey] = useState("Am");
+  const [remixName, setRemixName] = useState("Vinahouse Club Remix");
+  const [remixGenre, setRemixGenre] = useState("vinahouse");
+  const [remixBpm, setRemixBpm] = useState(140);
+  const [remixDur, setRemixDur] = useState(24);
+  const [vocalMode, setVocalMode] = useState("keep_vocal");
+  const [melodyMode, setMelodyMode] = useState("ai_lead");
+  const [masterPreset, setMasterPreset] = useState("club_loud");
+  const [masterResult, setMasterResult] = useState<any>(null);
+  const [exportFormat, setExportFormat] = useState("mp3");
+  const [exportQuality, setExportQuality] = useState("320kbps");
+  const [libGenre, setLibGenre] = useState("");
+
+  useEffect(() => {
+    if (!getToken()) router.push("/login");
+  }, [router]);
+
+  const { data: project, refetch: refetchProject } = useQuery({
+    queryKey: ["project", projectId],
+    queryFn: () => api.getProject(projectId),
+    enabled: !!projectId && !!getToken(),
+  });
+
+  const { data: tracksData, refetch: refetchTracks } = useQuery({
+    queryKey: ["tracks", projectId],
+    queryFn: () => api.listTracks(projectId),
+    enabled: !!projectId && !!getToken(),
+  });
+
+  const tracks = tracksData?.items || [];
+  const activeTrackId = selectedTrackId || tracks[0]?.id || null;
+
+  const { data: analysisData, refetch: refetchAnalysis } = useQuery({
+    queryKey: ["analysis", activeTrackId],
+    queryFn: () => api.getAnalysis(activeTrackId!),
+    enabled: !!activeTrackId,
+  });
+
+  const { data: stemsData, refetch: refetchStems } = useQuery({
+    queryKey: ["stems", activeTrackId],
+    queryFn: () => api.listStems(activeTrackId!),
+    enabled: !!activeTrackId,
+  });
+
+  const { data: libraryData } = useQuery({
+    queryKey: ["library", libGenre],
+    queryFn: () => api.listLibrary(libGenre ? { genre: libGenre } : {}),
+    enabled: !!getToken(),
+  });
+
+  const { data: generatedData, refetch: refetchGenerated } = useQuery({
+    queryKey: ["generated", projectId],
+    queryFn: () => api.listGenerated(projectId),
+    enabled: !!projectId && !!getToken(),
+  });
+
+  const { data: remixesData, refetch: refetchRemixes } = useQuery({
+    queryKey: ["remixes", projectId],
+    queryFn: () => api.listRemixes(projectId),
+    enabled: !!projectId && !!getToken(),
+  });
+
+  const { data: exportsData, refetch: refetchExports } = useQuery({
+    queryKey: ["exports", projectId],
+    queryFn: () => api.listExports(projectId),
+    enabled: !!projectId && !!getToken(),
+  });
+
+  const { data: versionsData, refetch: refetchVersions } = useQuery({
+    queryKey: ["versions", projectId],
+    queryFn: () => api.listVersions(projectId),
+    enabled: !!projectId && showVersions,
+  });
+
+  const remixes = remixesData?.items || [];
+  const activeRemixId = selectedRemixId || remixes[0]?.id || null;
+  const activeRemix = remixes.find((r: any) => r.id === activeRemixId);
+
+  useEffect(() => {
+    if (activeRemix?.tracks && activeRemix.tracks.length > 0) {
+      setEditorTracks(
+        activeRemix.tracks.map((t: any) => ({
+          id: t.id,
+          name: t.name,
+          role: t.role,
+          volume: t.volume,
+          pan: t.pan,
+          muted: t.muted,
+          solo: t.solo,
+          fadeIn: 0,
+          fadeOut: 0,
+          clips: t.clips || [],
+        })),
+        false
+      );
+    }
+  }, [activeRemixId, setEditorTracks]);
+
+  const runAction = async (label: string, fn: () => Promise<void>) => {
+    setErrMsg("");
+    setBusyMsg(label);
+    try {
+      await fn();
+    } catch (e: any) {
+      setErrMsg(e.message || "Có lỗi xảy ra.");
+    } finally {
+      setBusyMsg("");
+    }
+  };
+
+  const mixerSources = [
+    ...tracks.map((t: any) => ({ id: t.id, label: `[Gốc] ${t.title}`, url: t.stream_url, bpm: project?.target_bpm })),
+    ...remixes
+      .filter((r: any) => r.stream_url)
+      .map((r: any) => ({ id: r.id, label: `[Remix] ${r.name}`, url: r.stream_url, bpm: r.bpm })),
+  ];
+
+  return (
+    <div className="flex h-screen flex-col overflow-hidden bg-studio-bg text-slate-100">
+      {/* TOP BAR */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-studio-border bg-studio-panel px-4">
+        <div className="flex items-center gap-3">
+          <Link href="/" className="rounded-lg border border-studio-border p-1.5 text-slate-300 hover:border-studio-cyan">
+            <ArrowLeft className="h-4 w-4" />
+          </Link>
+          <div>
+            <div className="text-sm font-bold text-white">{project?.name || "Đang tải Studio..."}</div>
+            <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
+              <span className="uppercase text-studio-violet">{project?.genre}</span>
+              <span>•</span>
+              <span className="text-studio-cyan">{project?.target_bpm} BPM</span>
+              <span>•</span>
+              <span>Key {project?.target_key}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {busyMsg && <span className="rounded bg-studio-cyan/15 px-2.5 py-1 text-xs text-studio-cyan">{busyMsg}</span>}
+          {errMsg && <span className="rounded bg-rose-500/15 px-2.5 py-1 text-xs text-rose-300">{errMsg}</span>}
+          <button
+            onClick={() =>
+              runAction("Đang lưu Snapshot...", async () => {
+                await api.createSnapshot(projectId, `Snapshot ${new Date().toLocaleTimeString("vi-VN")}`);
+                refetchVersions();
+              })
+            }
+            className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs text-slate-200 hover:border-studio-cyan"
+          >
+            <Save className="h-3.5 w-3.5" /> Lưu Phiên Bản
+          </button>
+          <button
+            onClick={() => setShowVersions(true)}
+            className="flex items-center gap-1.5 rounded-lg border border-studio-border px-3 py-1.5 text-xs text-slate-200 hover:border-studio-violet"
+          >
+            <History className="h-3.5 w-3.5" /> Lịch Sử / Rollback
+          </button>
+          <button
+            onClick={() => setActiveTab("export")}
+            className="flex items-center gap-1.5 rounded-lg bg-studio-cyan px-3.5 py-1.5 text-xs font-semibold text-slate-950"
+          >
+            <Download className="h-3.5 w-3.5" /> Export Audio
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN WORKSPACE */}
+      <div className="flex flex-1 overflow-hidden">
+        {/* LEFT SIDEBAR */}
+        <aside className="w-52 shrink-0 overflow-y-auto border-r border-studio-border bg-studio-panel p-2.5 space-y-1">
+          {STUDIO_TABS.map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                onClick={() => setActiveTab(t.id)}
+                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition ${
+                  active
+                    ? "bg-studio-cyan/15 text-studio-cyan border border-studio-cyan/30"
+                    : "text-slate-300 hover:bg-studio-elevated hover:text-white"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                {t.label}
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* CENTER STAGE */}
+        <section className="flex-1 overflow-y-auto p-5 space-y-5">
+          {activeTab === "import" && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+                <h2 className="text-base font-bold text-white">Import Nhạc Gốc (MP3 / WAV / FLAC)</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <input
+                    value={uploadTitle}
+                    onChange={(e) => setUploadTitle(e.target.value)}
+                    placeholder="Tên bài hát (tùy chọn)"
+                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                  />
+                  <input
+                    type="file"
+                    accept=".mp3,.wav,.flac"
+                    onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-slate-300"
+                  />
+                  <button
+                    disabled={!uploadFile}
+                    onClick={() =>
+                      runAction("Đang upload & trích xuất metadata...", async () => {
+                        if (!uploadFile) return;
+                        const t = await api.uploadTrack(projectId, uploadTitle, uploadFile);
+                        setSelectedTrackId(t.id);
+                        setUploadTitle("");
+                        setUploadFile(null);
+                        await refetchTracks();
+                      })
+                    }
+                    className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                  >
+                    Tải Lên Cloud Storage
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {tracks.map((t: any) => (
+                  <div key={t.id} className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-semibold text-white">{t.title}</div>
+                        <div className="font-mono text-[11px] text-slate-400">
+                          {t.format.toUpperCase()} • {t.duration_seconds}s • {t.sample_rate}Hz • {t.channels}ch • {(t.file_size_bytes / 1024).toFixed(1)} KB
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => {
+                            setSelectedTrackId(t.id);
+                            setActiveTab("analysis");
+                          }}
+                          className="rounded bg-studio-violet/20 px-3 py-1.5 text-xs text-studio-violet"
+                        >
+                          Phân Tích AI
+                        </button>
+                        <button
+                          onClick={() =>
+                            runAction("Đang xóa track...", async () => {
+                              await api.deleteTrack(t.id);
+                              await refetchTracks();
+                            })
+                          }
+                          className="rounded p-1.5 text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <WaveformView peaks={t.waveform_peaks || []} streamUrl={t.stream_url} title={t.original_filename} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "analysis" && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between rounded-xl border border-studio-border bg-studio-panel p-4">
+                <div>
+                  <h2 className="text-base font-bold text-white">Phân Tích Nhạc & Cấu Trúc Bài Hát</h2>
+                  <p className="text-xs text-slate-400">Librosa MIR: BPM, Key, Beat Grid, Chord, Mood, Energy, Song Structure.</p>
+                </div>
+                <button
+                  disabled={!activeTrackId}
+                  onClick={() =>
+                    runAction("Đang phân tích BPM, Key, Hợp âm & Cấu trúc...", async () => {
+                      if (!activeTrackId) return;
+                      await api.analyzeTrack(activeTrackId);
+                      await refetchAnalysis();
+                    })
+                  }
+                  className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Chạy Phân Tích AI
+                </button>
+              </div>
+
+              {analysisData?.analysis ? (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
+                      <div className="text-[11px] text-slate-400">BPM</div>
+                      <div className="font-mono text-xl font-bold text-studio-cyan">{analysisData.analysis.bpm}</div>
+                    </div>
+                    <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
+                      <div className="text-[11px] text-slate-400">Key / Scale</div>
+                      <div className="font-mono text-xl font-bold text-studio-violet">{analysisData.analysis.musical_key}</div>
+                    </div>
+                    <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
+                      <div className="text-[11px] text-slate-400">Mood & Energy</div>
+                      <div className="text-sm font-semibold text-white">
+                        {analysisData.analysis.mood} ({Math.round(analysisData.analysis.energy * 100)}%)
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-studio-border bg-studio-panel p-3">
+                      <div className="text-[11px] text-slate-400">Loudness / Peak</div>
+                      <div className="font-mono text-sm font-semibold text-studio-amber">
+                        {analysisData.analysis.loudness_lufs} LUFS / {analysisData.analysis.peak_db} dB
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
+                    <h3 className="text-xs font-bold uppercase text-slate-300">Cấu Trúc Bài Hát (Timeline Segments)</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {analysisData.analysis.segments.map((seg: any) => (
+                        <div key={seg.id} className="rounded-lg border border-studio-cyan/30 bg-[#0b0f18] px-3 py-2 text-xs">
+                          <div className="font-semibold text-studio-cyan">{seg.label}</div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {seg.start_time}s → {seg.end_time}s
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
+                    <h3 className="text-xs font-bold uppercase text-slate-300">Chuỗi Hợp Âm (Chords)</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(analysisData.analysis.chords || []).slice(0, 16).map((c: any, idx: number) => (
+                        <span key={idx} className="rounded bg-studio-elevated px-2 py-1 font-mono text-xs text-slate-200">
+                          {c.chord} ({c.time}s)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-studio-border p-8 text-center text-xs text-slate-400">
+                  Hãy upload một bài nhạc ở tab &quot;Import Nhạc&quot; rồi nhấn &quot;Chạy Phân Tích AI&quot;.
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "stems" && (
+            <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-bold text-white">Tách Stem Cloud (Vocal, Drums, Bass, Other)</h2>
+                  <p className="text-xs text-slate-400">Adapter chuẩn Cloud-first: Chỉ xử lý trên Cloud GPU Worker / Hugging Face miễn phí.</p>
+                </div>
+                <button
+                  disabled={!activeTrackId}
+                  onClick={() =>
+                    runAction("Đang kiểm tra Cloud Stem Worker...", async () => {
+                      if (!activeTrackId) return;
+                      await api.separateStems(activeTrackId);
+                      await refetchStems();
+                    })
+                  }
+                  className="rounded-lg bg-studio-violet px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                >
+                  Gửi Tác Vụ Tách Stem
+                </button>
+              </div>
+              <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
+                <div className="font-bold">Trạng thái Adapter: {stemsData?.adapter?.status || "PENDING_CONFIGURATION"}</div>
+                <p className="mt-1">{stemsData?.adapter?.detail}</p>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "library" && (
+            <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-base font-bold text-white">Thư Viện Beat & Sound Samples</h2>
+                <select
+                  value={libGenre}
+                  onChange={(e) => setLibGenre(e.target.value)}
+                  className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-white"
+                >
+                  <option value="">Tất cả thể loại</option>
+                  <option value="vinahouse">Vinahouse</option>
+                  <option value="viet_remix">Việt Remix</option>
+                  <option value="edm">EDM</option>
+                  <option value="house">House</option>
+                  <option value="techno">Techno</option>
+                  <option value="trance">Trance</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {(libraryData?.items || []).map((it: any) => (
+                  <div key={it.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">{it.name}</span>
+                      <span className="rounded bg-studio-cyan/15 px-2 py-0.5 text-[10px] text-studio-cyan">{it.category}</span>
+                    </div>
+                    <div className="mt-1.5 flex gap-3 font-mono text-[11px] text-slate-400">
+                      <span>{it.bpm} BPM</span>
+                      <span>Key {it.musical_key}</span>
+                      <span>{it.mood}</span>
+                    </div>
+                    {it.license && (
+                      <div className="mt-1 text-[10px] text-emerald-400">
+                        License: {it.license.name} ({it.license.spdx_id})
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "generator" && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+                <h2 className="text-base font-bold text-white">AI Music Generator (MIDI + Audio Tổng Hợp Thực Tế)</h2>
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                  <select value={genType} onChange={(e) => setGenType(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="full_beat">Full Beat</option>
+                    <option value="drum_pattern">Drum Pattern</option>
+                    <option value="bassline">Bassline</option>
+                    <option value="melody">Melody</option>
+                    <option value="chord_progression">Chord Progression</option>
+                    <option value="arpeggio">Arpeggio</option>
+                  </select>
+                  <select value={genGenre} onChange={(e) => setGenGenre(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="vinahouse">Vinahouse</option>
+                    <option value="viet_remix">Việt Remix</option>
+                    <option value="edm">EDM</option>
+                    <option value="house">House</option>
+                    <option value="techno">Techno</option>
+                    <option value="trance">Trance</option>
+                    <option value="future_bass">Future Bass</option>
+                  </select>
+                  <input type="number" value={genBpm} onChange={(e) => setGenBpm(Number(e.target.value))} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" />
+                  <input value={genKey} onChange={(e) => setGenKey(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white" />
+                </div>
+                <button
+                  onClick={() =>
+                    runAction("Đang tạo MIDI & render WAV...", async () => {
+                      await api.generateMusic({
+                        project_id: projectId,
+                        name: `AI ${genType}`,
+                        gen_type: genType,
+                        genre: genGenre,
+                        bpm: genBpm,
+                        musical_key: genKey,
+                        bars: 4,
+                        render_audio: true,
+                      });
+                      await refetchGenerated();
+                    })
+                  }
+                  className="flex items-center gap-2 rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950"
+                >
+                  <Wand2 className="h-4 w-4" /> Tạo Pattern & Audio
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {(generatedData?.items || []).map((g: any) => (
+                  <div key={g.id} className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-white">{g.name}</span>
+                      <span className="font-mono text-slate-400">{g.asset_type} • {g.bpm} BPM</span>
+                    </div>
+                    <audio controls src={g.stream_url} className="w-full h-9" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "remix" && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+                <h2 className="text-base font-bold text-white">AI Remix Producer & Arrangement Generator</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <input
+                    value={remixName}
+                    onChange={(e) => setRemixName(e.target.value)}
+                    placeholder="Tên phiên bản Remix"
+                    className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                  />
+                  <select value={remixGenre} onChange={(e) => setRemixGenre(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="vinahouse">Vinahouse Remix</option>
+                    <option value="viet_remix">Việt Remix</option>
+                    <option value="edm">EDM Festival Remix</option>
+                    <option value="house">House Remix</option>
+                    <option value="techno">Techno Remix</option>
+                    <option value="trance">Trance Remix</option>
+                  </select>
+                  <input
+                    type="number"
+                    value={remixBpm}
+                    onChange={(e) => setRemixBpm(Number(e.target.value))}
+                    className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white"
+                  />
+                  <select value={vocalMode} onChange={(e) => setVocalMode(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="keep_vocal">Giữ Vocal Gốc</option>
+                    <option value="chop_vocal">Vocal Chop</option>
+                    <option value="instrumental">Instrumental (Không Vocal)</option>
+                  </select>
+                  <select value={melodyMode} onChange={(e) => setMelodyMode(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="ai_lead">AI Lead Synth</option>
+                    <option value="supersaw">Supersaw Drop</option>
+                    <option value="pluck">Pluck Melody</option>
+                    <option value="original">Giữ Melody Gốc</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={8}
+                    max={180}
+                    value={remixDur}
+                    onChange={(e) => setRemixDur(Number(e.target.value))}
+                    placeholder="Thời lượng (giây)"
+                    className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <button
+                  onClick={() =>
+                    runAction("Đang tạo Arrangement & render Remix WAV...", async () => {
+                      const rv = await api.createRemix({
+                        project_id: projectId,
+                        source_track_id: activeTrackId,
+                        name: remixName,
+                        genre: remixGenre,
+                        bpm: remixBpm,
+                        musical_key: project?.target_key || "Am",
+                        energy: 0.9,
+                        target_duration_seconds: remixDur,
+                        vocal_mode: vocalMode,
+                        melody_mode: melodyMode,
+                      });
+                      setSelectedRemixId(rv.id);
+                      await refetchRemixes();
+                    })
+                  }
+                  className="flex items-center gap-2 rounded-lg bg-gradient-to-r from-studio-cyan to-studio-violet px-4 py-2.5 text-xs font-semibold text-white"
+                >
+                  <Sparkles className="h-4 w-4" /> Tạo & Render Bản Remix
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {remixes.map((r: any) => (
+                  <div key={r.id} className="rounded-xl border border-studio-border bg-studio-panel p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="font-semibold text-white">{r.name}</div>
+                        <div className="font-mono text-[11px] text-slate-400">
+                          {r.genre.toUpperCase()} • {r.bpm} BPM • {r.output_duration_seconds}s • {r.vocal_mode}
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => {
+                          setSelectedRemixId(r.id);
+                          setActiveTab("editor");
+                        }}
+                        className="rounded bg-studio-cyan/15 px-3 py-1.5 text-xs text-studio-cyan"
+                      >
+                        Mở Multi-track
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(r.sections || []).map((s: any) => (
+                        <span key={s.id} className="rounded border border-studio-border bg-[#0b0f18] px-2 py-1 text-[10px] text-slate-300">
+                          {s.section_type} ({s.bars} bars)
+                        </span>
+                      ))}
+                    </div>
+                    <WaveformView peaks={r.waveform_peaks || []} streamUrl={r.stream_url} title={r.name} accentColor="#8b5cf6" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {activeTab === "editor" && (
+            <MultiTrackEditor
+              onSaveState={(tracksState) =>
+                runAction("Đang lưu trạng thái Timeline...", async () => {
+                  await api.updateProject(projectId, { editor_state: { tracks: tracksState } });
+                  await refetchProject();
+                })
+              }
+            />
+          )}
+
+          {activeTab === "mixer" && <DjMixerPanel sources={mixerSources} />}
+
+          {activeTab === "mastering" && (
+            <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+              <h2 className="text-base font-bold text-white">AI Mixing & Mastering (FFmpeg Loudnorm + Limiter)</h2>
+              <div className="flex flex-wrap items-center gap-3">
+                <select value={masterPreset} onChange={(e) => setMasterPreset(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                  <option value="club_loud">Club Loud (-8.5 LUFS)</option>
+                  <option value="vinahouse_punch">Vinahouse Punch (-8.0 LUFS)</option>
+                  <option value="streaming_balanced">Streaming Balanced (-14.0 LUFS)</option>
+                  <option value="warm_analog">Warm Analog (-11.0 LUFS)</option>
+                </select>
+                <button
+                  disabled={!activeRemixId && !activeTrackId}
+                  onClick={() =>
+                    runAction("Đang đánh giá & Master bằng FFmpeg...", async () => {
+                      const res = await api.evaluateMastering({
+                        project_id: projectId,
+                        remix_version_id: activeRemixId,
+                        track_id: activeRemixId ? null : activeTrackId,
+                        mode: "auto",
+                        preset: masterPreset,
+                      });
+                      setMasterResult(res);
+                    })
+                  }
+                  className="rounded-lg bg-studio-amber px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                >
+                  Chạy Auto Mastering
+                </button>
+              </div>
+
+              {masterResult && (
+                <div className="space-y-3 rounded-lg border border-studio-border bg-[#0b0f18] p-4 text-xs">
+                  <div className="grid grid-cols-2 gap-2 font-mono">
+                    <div>Pre-LUFS: {masterResult.diagnostics.pre_lufs}</div>
+                    <div className="text-emerald-400">Post-LUFS: {masterResult.diagnostics.post_lufs}</div>
+                    <div>Pre-Peak: {masterResult.diagnostics.pre_peak_db} dB</div>
+                    <div className="text-emerald-400">Post-Peak: {masterResult.diagnostics.post_peak_db} dB</div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 pt-2">
+                    <div>
+                      <div className="mb-1 text-slate-400">A — Bản Gốc</div>
+                      <audio controls src={masterResult.original_url} className="w-full h-9" />
+                    </div>
+                    <div>
+                      <div className="mb-1 text-emerald-400">B — Sau Mastering</div>
+                      <audio controls src={masterResult.mastered_url} className="w-full h-9" />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === "export" && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
+                <h2 className="text-base font-bold text-white">Smart Export Center (MP3 320kbps / WAV 16-24bit)</h2>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <select value={exportFormat} onChange={(e) => setExportFormat(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    <option value="mp3">MP3</option>
+                    <option value="wav">WAV</option>
+                  </select>
+                  <select value={exportQuality} onChange={(e) => setExportQuality(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
+                    {exportFormat === "mp3" ? (
+                      <option value="320kbps">320 kbps</option>
+                    ) : (
+                      <>
+                        <option value="16bit">16-bit PCM</option>
+                        <option value="24bit">24-bit PCM</option>
+                      </>
+                    )}
+                  </select>
+                  <button
+                    disabled={!activeRemixId && !activeTrackId}
+                    onClick={() =>
+                      runAction("Đang xuất file audio trên Cloud...", async () => {
+                        await api.exportAudio({
+                          project_id: projectId,
+                          remix_version_id: activeRemixId,
+                          source_track_id: activeRemixId ? null : activeTrackId,
+                          format: exportFormat,
+                          quality: exportQuality,
+                          sample_rate: 44100,
+                          normalize: true,
+                        });
+                        await refetchExports();
+                      })
+                    }
+                    className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                  >
+                    Xuất File Audio
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {(exportsData?.items || []).map((ex: any) => (
+                  <div key={ex.id} className="flex items-center justify-between rounded-xl border border-studio-border bg-studio-panel p-4 text-xs">
+                    <div>
+                      <div className="font-semibold text-white">{ex.filename}</div>
+                      <div className="font-mono text-[11px] text-slate-400">
+                        {ex.format.toUpperCase()} {ex.quality} • {ex.duration_seconds}s • {(ex.file_size_bytes / 1024).toFixed(1)} KB
+                      </div>
+                    </div>
+                    <a
+                      href={ex.download_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1.5 rounded bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950"
+                    >
+                      <Download className="h-3.5 w-3.5" /> Tải Về
+                    </a>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT AI ASSISTANT PANEL */}
+        <aside className="w-80 shrink-0 hidden xl:block">
+          <AiAssistantPanel
+            projectId={projectId}
+            onProjectUpdated={() => {
+              refetchProject();
+              refetchRemixes();
+            }}
+          />
+        </aside>
+      </div>
+
+      {/* VERSION HISTORY MODAL */}
+      {showVersions && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-studio-border bg-studio-panel p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">Lịch Sử Phiên Bản & Rollback</h3>
+              <button onClick={() => setShowVersions(false)} className="text-xs text-slate-400">Đóng</button>
+            </div>
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {(versionsData?.items || []).map((v: any) => (
+                <div key={v.id} className="flex items-center justify-between rounded-lg border border-studio-border bg-[#0b0f18] p-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-white">v{v.version_number} — {v.label}</div>
+                    <div className="text-[11px] text-slate-400">{v.created_at}</div>
+                  </div>
+                  <button
+                    onClick={() =>
+                      runAction("Đang khôi phục phiên bản...", async () => {
+                        await api.rollbackVersion(projectId, v.id);
+                        await refetchProject();
+                        setShowVersions(false);
+                      })
+                    }
+                    className="flex items-center gap-1 rounded bg-studio-violet/20 px-2.5 py-1 text-studio-violet"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Rollback
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

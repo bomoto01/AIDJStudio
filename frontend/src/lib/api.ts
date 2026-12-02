@@ -1,0 +1,120 @@
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export function getToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("aidj_token");
+}
+
+export function setToken(token: string) {
+  if (typeof window !== "undefined") {
+    localStorage.setItem("aidj_token", token);
+  }
+}
+
+export function clearToken() {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("aidj_token");
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const headers = new Headers(init.headers);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/login")) {
+    clearToken();
+    window.location.href = "/login";
+    throw new Error("Phiên đăng nhập hết hạn.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || `Lỗi API (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<{ access_token: string; owner_email: string }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  me: () => request<{ email: string; display_name: string }>("/api/auth/me"),
+  overview: () => request<any>("/api/system/overview"),
+  settings: () => request<any>("/api/system/settings"),
+  updateSettings: (settings: Record<string, any>) =>
+    request<any>("/api/system/settings", { method: "PUT", body: JSON.stringify({ settings }) }),
+  cancelJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/cancel`, { method: "POST" }),
+  retryJob: (jobId: string) => request<any>(`/api/system/jobs/${jobId}/retry`, { method: "POST" }),
+
+  listProjects: (includeArchived = false) =>
+    request<{ items: any[] }>(`/api/projects?include_archived=${includeArchived}`),
+  createProject: (payload: { name: string; description?: string; genre: string; target_bpm: number; target_key: string }) =>
+    request<any>("/api/projects", { method: "POST", body: JSON.stringify(payload) }),
+  getProject: (id: string) => request<any>(`/api/projects/${id}`),
+  updateProject: (id: string, payload: Record<string, any>) =>
+    request<any>(`/api/projects/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  duplicateProject: (id: string) => request<any>(`/api/projects/${id}/duplicate`, { method: "POST" }),
+  deleteProject: (id: string) => request<any>(`/api/projects/${id}`, { method: "DELETE" }),
+  listVersions: (id: string) => request<{ items: any[] }>(`/api/projects/${id}/versions`),
+  createSnapshot: (id: string, label: string) =>
+    request<any>(`/api/projects/${id}/versions`, { method: "POST", body: JSON.stringify({ label }) }),
+  rollbackVersion: (id: string, versionId: string) =>
+    request<any>(`/api/projects/${id}/rollback/${versionId}`, { method: "POST" }),
+
+  listTracks: (projectId: string) => request<{ items: any[] }>(`/api/tracks/project/${projectId}`),
+  uploadTrack: (projectId: string, title: string, file: File) => {
+    const fd = new FormData();
+    fd.append("project_id", projectId);
+    fd.append("title", title);
+    fd.append("file", file);
+    return request<any>("/api/tracks/upload", { method: "POST", body: fd });
+  },
+  deleteTrack: (trackId: string) => request<any>(`/api/tracks/${trackId}`, { method: "DELETE" }),
+
+  analyzeTrack: (trackId: string) => request<any>(`/api/analysis/analyze/${trackId}`, { method: "POST" }),
+  getAnalysis: (trackId: string) => request<{ analysis: any | null }>(`/api/analysis/${trackId}`),
+  updateSegments: (analysisId: string, segments: any[]) =>
+    request<any>(`/api/analysis/${analysisId}/segments`, { method: "PUT", body: JSON.stringify(segments) }),
+
+  listStems: (trackId: string) => request<any>(`/api/stems/track/${trackId}`),
+  separateStems: (trackId: string) => request<any>(`/api/stems/separate/${trackId}`, { method: "POST" }),
+
+  listLibrary: (params: Record<string, string> = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request<{ items: any[] }>(`/api/library${qs ? `?${qs}` : ""}`);
+  },
+
+  listGenerated: (projectId: string) => request<{ items: any[] }>(`/api/generator/project/${projectId}`),
+  generateMusic: (payload: Record<string, any>) =>
+    request<any>("/api/generator/generate", { method: "POST", body: JSON.stringify(payload) }),
+
+  listRemixes: (projectId: string) => request<{ items: any[] }>(`/api/remix/project/${projectId}`),
+  createRemix: (payload: Record<string, any>) =>
+    request<any>("/api/remix/create", { method: "POST", body: JSON.stringify(payload) }),
+
+  evaluateMastering: (payload: Record<string, any>) =>
+    request<any>("/api/mastering/evaluate", { method: "POST", body: JSON.stringify(payload) }),
+
+  listExports: (projectId: string) => request<{ items: any[] }>(`/api/export/project/${projectId}`),
+  exportAudio: (payload: Record<string, any>) =>
+    request<any>("/api/export", { method: "POST", body: JSON.stringify(payload) }),
+
+  assistantChat: (projectId: string, prompt: string, autoExecute = false) =>
+    request<any>("/api/assistant/chat", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, prompt, auto_execute: autoExecute }),
+    }),
+  assistantExecute: (projectId: string, actions: any[]) =>
+    request<any>("/api/assistant/execute", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, actions }),
+    }),
+};

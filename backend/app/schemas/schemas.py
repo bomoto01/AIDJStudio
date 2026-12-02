@@ -1,0 +1,115 @@
+"""Pydantic v2 request and response schemas for AI DJ STUDIO."""
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    owner_email: str
+    expires_in_minutes: int
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    genre: str = "vinahouse"
+    target_bpm: float = Field(default=140.0, ge=60.0, le=200.0)
+    target_key: str = "Am"
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    genre: str | None = None
+    target_bpm: float | None = Field(default=None, ge=60.0, le=200.0)
+    target_key: str | None = None
+    is_archived: bool | None = None
+    editor_state: dict[str, Any] | None = None
+    mixer_state: dict[str, Any] | None = None
+
+
+class ProjectSnapshotRequest(BaseModel):
+    label: str = "Manual Snapshot"
+
+
+class SegmentUpdate(BaseModel):
+    id: str | None = None
+    label: str
+    start_time: float = Field(ge=0.0)
+    end_time: float = Field(gt=0.0)
+    energy_level: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class GenerateMusicRequest(BaseModel):
+    project_id: str | None = None
+    name: str = "AI Pattern"
+    gen_type: Literal["drum_pattern", "bassline", "melody", "chord_progression", "arpeggio", "full_beat"] = "full_beat"
+    genre: str = "vinahouse"
+    bpm: float = Field(default=140.0, ge=60.0, le=200.0)
+    musical_key: str = "Am"
+    bars: int = Field(default=4, ge=1, le=32)
+    render_audio: bool = True
+
+
+class RemixCreateRequest(BaseModel):
+    project_id: str
+    source_track_id: str | None = None
+    name: str = "Vinahouse Remix v1"
+    genre: str = "vinahouse"
+    bpm: float = Field(default=140.0, ge=60.0, le=200.0)
+    musical_key: str = "Am"
+    energy: float = Field(default=0.85, ge=0.1, le=1.0)
+    target_duration_seconds: float = Field(default=32.0, ge=8.0, le=300.0)
+    vocal_mode: Literal["keep_vocal", "chop_vocal", "instrumental"] = "keep_vocal"
+    melody_mode: Literal["ai_lead", "supersaw", "pluck", "original"] = "ai_lead"
+    arrangement: list[dict[str, Any]] | None = None
+
+
+class MasteringRequest(BaseModel):
+    project_id: str
+    track_id: str | None = None
+    remix_version_id: str | None = None
+    mode: Literal["auto", "manual"] = "auto"
+    preset: Literal["club_loud", "streaming_balanced", "vinahouse_punch", "warm_analog"] = "club_loud"
+    target_lufs: float = Field(default=-9.0, ge=-24.0, le=-5.0)
+    eq_low_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    eq_mid_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    eq_high_db: float = Field(default=0.0, ge=-12.0, le=12.0)
+    limiter_ceiling_db: float = Field(default=-0.3, ge=-3.0, le=0.0)
+
+
+class ExportRequest(BaseModel):
+    project_id: str
+    remix_version_id: str | None = None
+    source_track_id: str | None = None
+    format: Literal["mp3", "wav"] = "mp3"
+    quality: Literal["320kbps", "16bit", "24bit"] = "320kbps"
+    sample_rate: Literal[44100, 48000] = 44100
+    normalize: bool = True
+    mastering_preset: str = "club_loud"
+    title_metadata: str = ""
+    artist_metadata: str = "AI DJ STUDIO"
+
+
+class AssistantChatRequest(BaseModel):
+    project_id: str
+    prompt: str = Field(min_length=1, max_length=1000)
+    auto_execute: bool = False
+
+
+class AssistantExecuteRequest(BaseModel):
+    project_id: str
+    actions: list[dict[str, Any]]
+
+
+class SettingsUpdateRequest(BaseModel):
+    settings: dict[str, Any]

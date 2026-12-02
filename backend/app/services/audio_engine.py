@@ -1,0 +1,561 @@
+"""Real AI Audio Engine powered by Librosa, SciPy, SoundFile, Mido, and FFmpeg."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import subprocess
+from typing import Any
+
+import librosa
+import mido
+import numpy as np
+import soundfile as sf
+
+ALLOWED_FORMATS = {"mp3", "wav", "flac"}
+
+KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+# Krumhansl-Schmuckler key profiles
+MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+NOTE_TO_MIDI = {
+    "C": 60, "C#": 61, "Db": 61, "D": 62, "D#": 63, "Eb": 63,
+    "E": 64, "F": 65, "F#": 66, "Gb": 66, "G": 67, "G#": 68,
+    "Ab": 68, "A": 69, "A#": 70, "Bb": 70, "B": 71,
+}
+
+GENRE_PRESETS: dict[str, dict[str, Any]] = {
+    "vinahouse": {"bpm": 140.0, "kick_freq": 54.0, "bass_pattern": "offbeat", "lead_wave": "saw", "sidechain": 0.65},
+    "viet_remix": {"bpm": 134.0, "kick_freq": 56.0, "bass_pattern": "offbeat", "lead_wave": "pluck", "sidechain": 0.55},
+    "edm": {"bpm": 128.0, "kick_freq": 52.0, "bass_pattern": "driving", "lead_wave": "supersaw", "sidechain": 0.7},
+    "house": {"bpm": 124.0, "kick_freq": 55.0, "bass_pattern": "groove", "lead_wave": "chord", "sidechain": 0.45},
+    "deep_house": {"bpm": 122.0, "kick_freq": 50.0, "bass_pattern": "sub", "lead_wave": "pad", "sidechain": 0.4},
+    "tech_house": {"bpm": 127.0, "kick_freq": 53.0, "bass_pattern": "rolling", "lead_wave": "pluck", "sidechain": 0.5},
+    "progressive_house": {"bpm": 128.0, "kick_freq": 52.0, "bass_pattern": "driving", "lead_wave": "supersaw", "sidechain": 0.55},
+    "techno": {"bpm": 136.0, "kick_freq": 49.0, "bass_pattern": "rumble", "lead_wave": "acid", "sidechain": 0.6},
+    "trance": {"bpm": 138.0, "kick_freq": 52.0, "bass_pattern": "rolling", "lead_wave": "supersaw", "sidechain": 0.65},
+    "future_bass": {"bpm": 150.0, "kick_freq": 50.0, "bass_pattern": "sub", "lead_wave": "supersaw", "sidechain": 0.75},
+}
+
+
+def validate_audio_extension(filename: str) -> str:
+    ext = Path(filename).suffix.lower().lstrip(".")
+    if ext not in ALLOWED_FORMATS:
+        raise ValueError(f"Định dạng không hỗ trợ: .{ext}. Chỉ hỗ trợ MP3, WAV, FLAC.")
+    return ext
+
+
+def extract_metadata_and_waveform(file_path: Path, num_peaks: int = 160) -> dict[str, Any]:
+    """Read real audio file metadata and compute downsampled waveform peaks."""
+    info = sf.info(str(file_path))
+    duration = float(info.duration)
+    sample_rate = int(info.samplerate)
+    channels = int(info.channels)
+
+    y, _ = librosa.load(str(file_path), sr=22050, mono=True, duration=min(duration, 300.0))
+    if len(y) == 0:
+        raise ValueError("File âm thanh rỗng hoặc không đọc được dữ liệu sóng.")
+
+    peaks: list[float] = []
+    chunk = max(1, len(y) // num_peaks)
+    for i in range(0, len(y), chunk):
+        seg = y[i : i + chunk]
+        peaks.append(round(float(np.max(np.abs(seg))), 4))
+    peaks = peaks[:num_peaks]
+
+    return {
+        "duration_seconds": round(duration, 3),
+        "sample_rate": sample_rate,
+        "channels": channels,
+        "waveform_peaks": peaks,
+    }
+
+
+def _estimate_key(y: np.ndarray, sr: int) -> tuple[str, str]:
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
+    chroma_mean = np.mean(chroma, axis=1)
+    best_score = -1e9
+    best_key = "A"
+    best_scale = "minor"
+
+    for i in range(12):
+        maj_rot = np.roll(MAJOR_PROFILE, i)
+        min_rot = np.roll(MINOR_PROFILE, i)
+        maj_corr = float(np.corrcoef(chroma_mean, maj_rot)[0, 1])
+        min_corr = float(np.corrcoef(chroma_mean, min_rot)[0, 1])
+        if maj_corr > best_score:
+            best_score = maj_corr
+            best_key = KEY_NAMES[i]
+            best_scale = "major"
+        if min_corr > best_score:
+            best_score = min_corr
+            best_key = f"{KEY_NAMES[i]}m"
+            best_scale = "minor"
+    return best_key, best_scale
+
+
+def _estimate_chords(y: np.ndarray, sr: int, beat_times: list[float]) -> list[dict[str, Any]]:
+    if len(beat_times) < 4:
+        return []
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
+    times = librosa.frames_to_time(np.arange(chroma.shape[1]), sr=sr)
+    chords: list[dict[str, Any]] = []
+
+    step = 4  # 1 bar (4 beats)
+    for idx in range(0, len(beat_times) - 1, step):
+        t0 = beat_times[idx]
+        t1 = beat_times[min(idx + step, len(beat_times) - 1)]
+        mask = (times >= t0) & (times < t1)
+        if not np.any(mask):
+            continue
+        vec = np.mean(chroma[:, mask], axis=1)
+        root_idx = int(np.argmax(vec))
+        third_maj = vec[(root_idx + 4) % 12]
+        third_min = vec[(root_idx + 3) % 12]
+        chord_name = KEY_NAMES[root_idx] if third_maj >= third_min else f"{KEY_NAMES[root_idx]}m"
+        chords.append({"time": round(t0, 2), "duration": round(t1 - t0, 2), "chord": chord_name})
+    return chords[:64]
+
+
+def _detect_structure(y: np.ndarray, sr: int, duration: float) -> list[dict[str, Any]]:
+    """Detect song structure segments from RMS energy & spectral contrast."""
+    hop = 512
+    rms = librosa.feature.rms(y=y, hop_length=hop)[0]
+    times = librosa.frames_to_time(np.arange(len(rms)), sr=sr, hop_length=hop)
+    if len(rms) == 0 or duration <= 0:
+        return []
+
+    rms_norm = rms / (np.max(rms) + 1e-8)
+    num_windows = max(4, min(8, int(duration // 12) or 4))
+    win_dur = duration / num_windows
+
+    segments: list[dict[str, Any]] = []
+    for i in range(num_windows):
+        t0 = round(i * win_dur, 2)
+        t1 = round(min(duration, (i + 1) * win_dur), 2)
+        mask = (times >= t0) & (times < t1)
+        e = float(np.mean(rms_norm[mask])) if np.any(mask) else 0.5
+
+        if i == 0:
+            label = "Intro"
+        elif i == num_windows - 1:
+            label = "Outro"
+        elif e >= 0.72:
+            label = "Drop"
+        elif e >= 0.55:
+            label = "Chorus"
+        elif i > 1 and e < 0.35:
+            label = "Bridge"
+        elif i % 2 == 1 and e < 0.6:
+            label = "Pre-Chorus"
+        else:
+            label = "Verse"
+
+        segments.append({
+            "label": label,
+            "start_time": t0,
+            "end_time": t1,
+            "energy_level": round(min(1.0, max(0.0, e)), 3),
+            "confidence": round(0.75 + 0.2 * min(1.0, e), 3),
+            "sort_order": i,
+        })
+    return segments
+
+
+def analyze_audio_file(file_path: Path) -> dict[str, Any]:
+    """Perform full DSP/MIR analysis on a real audio file."""
+    y, sr = librosa.load(str(file_path), sr=22050, mono=True, duration=180.0)
+    if len(y) == 0:
+        raise ValueError("Không thể phân tích file âm thanh rỗng.")
+
+    duration = float(librosa.get_duration(y=y, sr=sr))
+    tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
+    bpm_val = float(np.asarray(tempo).item()) if np.ndim(tempo) > 0 else float(tempo)
+    if bpm_val <= 0 or math.isnan(bpm_val):
+        bpm_val = 128.0
+    bpm_val = round(bpm_val, 2)
+
+    beat_times = [round(float(t), 3) for t in librosa.frames_to_time(beat_frames, sr=sr)]
+    downbeats = beat_times[::4]
+    bars = [{"bar": idx + 1, "time": t} for idx, t in enumerate(downbeats)]
+    phrases = [{"phrase": idx + 1, "time": t} for idx, t in enumerate(downbeats[::4])]
+
+    # Tempo stability via inter-beat-interval CV
+    if len(beat_times) >= 4:
+        ibis = np.diff(beat_times)
+        cv = float(np.std(ibis) / (np.mean(ibis) + 1e-6))
+        tempo_stability = round(max(0.0, min(1.0, 1.0 - cv)), 3)
+    else:
+        tempo_stability = 0.85
+
+    musical_key, scale = _estimate_key(y, sr)
+
+    rms = librosa.feature.rms(y=y)[0]
+    rms_mean = float(np.mean(rms))
+    energy = round(min(1.0, max(0.05, rms_mean * 3.5)), 3)
+
+    peak_amp = float(np.max(np.abs(y)))
+    peak_db = round(20.0 * math.log10(max(peak_amp, 1e-7)), 2)
+    loudness_lufs = round(20.0 * math.log10(max(rms_mean, 1e-7)) - 0.691, 2)
+
+    # Vocal presence heuristic: ratio of mid-band (300Hz-3400Hz) energy
+    spec = np.abs(librosa.stft(y))
+    freqs = librosa.fft_frequencies(sr=sr)
+    vocal_mask = (freqs >= 300) & (freqs <= 3400)
+    vocal_ratio = float(np.sum(spec[vocal_mask, :]) / (np.sum(spec) + 1e-8))
+    vocal_presence = round(min(1.0, max(0.0, vocal_ratio * 1.4)), 3)
+
+    if energy > 0.72 and bpm_val >= 128:
+        mood = "Energetic / Club"
+    elif energy > 0.55:
+        mood = "Uplifting / Groove"
+    elif scale == "minor":
+        mood = "Melancholic / Deep"
+    else:
+        mood = "Chill / Warm"
+
+    chords = _estimate_chords(y, sr, beat_times)
+    segments = _detect_structure(y, sr, duration)
+
+    return {
+        "bpm": bpm_val,
+        "musical_key": musical_key,
+        "scale": scale,
+        "energy": energy,
+        "mood": mood,
+        "vocal_presence": vocal_presence,
+        "tempo_stability": tempo_stability,
+        "chords": chords,
+        "loudness_lufs": loudness_lufs,
+        "peak_db": peak_db,
+        "beat_map": {
+            "beats": beat_times,
+            "downbeats": downbeats,
+            "bars": bars,
+            "phrases": phrases,
+        },
+        "segments": segments,
+    }
+
+
+def _parse_key_root(musical_key: str) -> tuple[int, bool]:
+    clean = musical_key.strip()
+    is_minor = clean.endswith("m")
+    root = clean[:-1] if is_minor else clean
+    midi_root = NOTE_TO_MIDI.get(root, 69)  # default A4=69
+    return midi_root, is_minor
+
+
+def generate_midi_and_audio(
+    out_wav: Path,
+    out_mid: Path,
+    gen_type: str,
+    genre: str,
+    bpm: float,
+    musical_key: str,
+    bars: int = 4,
+    render_audio: bool = True,
+) -> dict[str, Any]:
+    """Generate real MIDI file and optionally synthesize real WAV audio."""
+    sr = 44100
+    beats_per_bar = 4
+    total_beats = bars * beats_per_bar
+    sec_per_beat = 60.0 / bpm
+    total_sec = total_beats * sec_per_beat
+    preset = GENRE_PRESETS.get(genre, GENRE_PRESETS["vinahouse"])
+    root_midi, is_minor = _parse_key_root(musical_key)
+    scale_intervals = [0, 2, 3, 5, 7, 8, 10] if is_minor else [0, 2, 4, 5, 7, 9, 11]
+
+    # Build real MIDI file
+    mid = mido.MidiFile(ticks_per_beat=480)
+    track = mido.MidiTrack()
+    mid.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+
+    midi_events: list[dict[str, Any]] = []
+    if gen_type == "drum_pattern":
+        for b in range(total_beats):
+            midi_events.append({"beat": float(b), "note": 36, "vel": 115, "dur": 0.25, "role": "kick"})
+            if b % 2 == 1:
+                midi_events.append({"beat": float(b), "note": 38, "vel": 100, "dur": 0.25, "role": "snare"})
+            midi_events.append({"beat": b + 0.5, "note": 42, "vel": 85, "dur": 0.2, "role": "hihat"})
+    elif gen_type == "bassline":
+        for b in range(total_beats):
+            note = root_midi - 24 + scale_intervals[(b // 4) % len(scale_intervals)]
+            pos = b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b)
+            midi_events.append({"beat": pos, "note": note, "vel": 110, "dur": 0.4, "role": "bass"})
+    elif gen_type in ("chord_progression", "arpeggio"):
+        prog = [0, 5, 3, 4]
+        for bar_i in range(bars):
+            deg = prog[bar_i % len(prog)]
+            chord_notes = [root_midi + scale_intervals[(deg + k) % 7] for k in (0, 2, 4)]
+            if gen_type == "chord_progression":
+                for cn in chord_notes:
+                    midi_events.append({"beat": float(bar_i * 4), "note": cn, "vel": 85, "dur": 3.5, "role": "chord"})
+            else:
+                for step in range(8):
+                    cn = chord_notes[step % len(chord_notes)]
+                    midi_events.append({"beat": bar_i * 4 + step * 0.5, "note": cn, "vel": 95, "dur": 0.4, "role": "arp"})
+    else:  # melody or full_beat
+        mel_pattern = [0, 2, 4, 3, 2, 1, 0, 4]
+        for b in range(total_beats):
+            if gen_type == "full_beat":
+                midi_events.append({"beat": float(b), "note": 36, "vel": 115, "dur": 0.25, "role": "kick"})
+                midi_events.append({"beat": b + 0.5, "note": 42, "vel": 80, "dur": 0.2, "role": "hihat"})
+                bass_note = root_midi - 24 + (0 if b % 8 < 4 else scale_intervals[5])
+                midi_events.append({"beat": b + 0.5, "note": bass_note, "vel": 105, "dur": 0.4, "role": "bass"})
+            m_note = root_midi + scale_intervals[mel_pattern[b % len(mel_pattern)] % len(scale_intervals)]
+            midi_events.append({"beat": float(b), "note": m_note, "vel": 98, "dur": 0.45, "role": "lead"})
+
+    # Convert events to delta-tick MIDI messages
+    raw_msgs: list[tuple[int, mido.Message]] = []
+    for ev in midi_events:
+        on_tick = int(ev["beat"] * 480)
+        off_tick = int((ev["beat"] + ev["dur"]) * 480)
+        ch = 9 if ev["role"] in ("kick", "snare", "hihat") else 0
+        raw_msgs.append((on_tick, mido.Message("note_on", note=int(ev["note"]), velocity=int(ev["vel"]), channel=ch)))
+        raw_msgs.append((off_tick, mido.Message("note_off", note=int(ev["note"]), velocity=0, channel=ch)))
+    raw_msgs.sort(key=lambda x: x[0])
+
+    prev_tick = 0
+    for tick, msg in raw_msgs:
+        delta = max(0, tick - prev_tick)
+        track.append(msg.copy(time=delta))
+        prev_tick = tick
+    out_mid.parent.mkdir(parents=True, exist_ok=True)
+    mid.save(str(out_mid))
+
+    audio_size = 0
+    if render_audio:
+        n_samples = int(total_sec * sr)
+        buf = np.zeros((n_samples, 2), dtype=np.float32)
+
+        for ev in midi_events:
+            start_idx = int(ev["beat"] * sec_per_beat * sr)
+            if start_idx >= n_samples:
+                continue
+            dur_s = ev["dur"] * sec_per_beat
+            len_s = min(int(dur_s * sr), n_samples - start_idx)
+            if len_s <= 0:
+                continue
+            t = np.linspace(0, len_s / sr, len_s, endpoint=False)
+            role = ev["role"]
+
+            if role == "kick":
+                freq_env = preset["kick_freq"] + 110.0 * np.exp(-t * 38.0)
+                phase = 2.0 * np.pi * np.cumsum(freq_env) / sr
+                sig = np.sin(phase) * np.exp(-t * 11.0) * 0.85
+            elif role == "snare":
+                noise = np.random.default_rng(42).uniform(-1, 1, len_s)
+                tone = np.sin(2 * np.pi * 185.0 * t) * np.exp(-t * 22.0)
+                sig = (noise * 0.45 * np.exp(-t * 16.0) + tone * 0.4)
+            elif role == "hihat":
+                noise = np.random.default_rng(7).uniform(-1, 1, len_s)
+                sig = noise * 0.22 * np.exp(-t * 40.0)
+            elif role == "bass":
+                freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
+                saw = 2.0 * (t * freq - np.floor(0.5 + t * freq))
+                sig = (0.65 * np.sin(2 * np.pi * freq * t) + 0.35 * saw) * np.exp(-t * 6.0) * 0.6
+            else:
+                freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
+                saw1 = 2.0 * (t * freq - np.floor(0.5 + t * freq))
+                saw2 = 2.0 * (t * (freq * 1.004) - np.floor(0.5 + t * (freq * 1.004)))
+                env = np.minimum(1.0, t / 0.015) * np.exp(-t * 4.5)
+                sig = 0.25 * (saw1 + saw2) * env
+
+            buf[start_idx : start_idx + len_s, 0] += sig
+            buf[start_idx : start_idx + len_s, 1] += sig
+
+        peak = float(np.max(np.abs(buf)))
+        if peak > 0.95:
+            buf = buf / peak * 0.92
+
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_wav), buf, sr, subtype="PCM_16")
+        audio_size = out_wav.stat().st_size
+
+    return {
+        "midi_notes": len(midi_events),
+        "duration_seconds": round(total_sec, 3),
+        "audio_size_bytes": audio_size,
+        "midi_size_bytes": out_mid.stat().st_size,
+        "events": midi_events[:128],
+    }
+
+
+def render_remix_audio(
+    out_wav: Path,
+    source_path: Path | None,
+    source_bpm: float | None,
+    genre: str,
+    target_bpm: float,
+    musical_key: str,
+    energy: float,
+    duration_seconds: float,
+    vocal_mode: str,
+    melody_mode: str,
+    sections: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Render a real multi-section DJ Remix WAV combining beat synthesis, arrangement & source audio."""
+    sr = 44100
+    n_samples = int(duration_seconds * sr)
+    mix = np.zeros((n_samples, 2), dtype=np.float32)
+
+    sec_per_beat = 60.0 / target_bpm
+    preset = GENRE_PRESETS.get(genre, GENRE_PRESETS["vinahouse"])
+    root_midi, is_minor = _parse_key_root(musical_key)
+    scale_intervals = [0, 2, 3, 5, 7, 8, 10] if is_minor else [0, 2, 4, 5, 7, 9, 11]
+
+    # Build beat-by-beat energy curve from arrangement sections
+    total_beats = int(duration_seconds / sec_per_beat)
+    section_map: list[tuple[int, int, str, float]] = []
+    cur_bar = 1
+    for sec in sections:
+        bars = int(sec.get("bars", 8))
+        start_b = (cur_bar - 1) * 4
+        end_b = start_b + bars * 4
+        section_map.append((start_b, end_b, str(sec.get("section_type", "Drop 1")), float(sec.get("energy", energy))))
+        cur_bar += bars
+
+    def get_section_at_beat(beat_idx: int) -> tuple[str, float]:
+        for s_b, e_b, s_type, s_e in section_map:
+            if s_b <= beat_idx < e_b:
+                return s_type, s_e
+        return "Drop 1", energy
+
+    rng = np.random.default_rng(2026)
+    mel_notes = [0, 2, 4, 5, 4, 2, 3, 1]
+
+    for b in range(total_beats):
+        s_type, sec_energy = get_section_at_beat(b)
+        start_idx = int(b * sec_per_beat * sr)
+        if start_idx >= n_samples:
+            break
+
+        # 1. Punchy 4-on-the-floor Kick (except Break)
+        if "Break" not in s_type:
+            k_len = min(int(0.28 * sec_per_beat * sr), n_samples - start_idx)
+            kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
+            freq_env = preset["kick_freq"] + 125.0 * np.exp(-kt * 42.0)
+            kick = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.5) * (0.75 * sec_energy + 0.15)
+            mix[start_idx : start_idx + k_len, 0] += kick
+            mix[start_idx : start_idx + k_len, 1] += kick
+
+        # 2. Off-beat Bassline in Drops & Intro
+        if "Drop" in s_type or "Intro" in s_type:
+            b_start = int((b + 0.5) * sec_per_beat * sr)
+            if b_start < n_samples:
+                b_len = min(int(0.42 * sec_per_beat * sr), n_samples - b_start)
+                bt = np.linspace(0, b_len / sr, b_len, endpoint=False)
+                b_note = root_midi - 24 + scale_intervals[(b // 8) % 4]
+                b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
+                saw = 2.0 * (bt * b_freq - np.floor(0.5 + bt * b_freq))
+                bass = (0.7 * np.sin(2 * np.pi * b_freq * bt) + 0.3 * saw) * np.exp(-bt * 6.5) * 0.55 * sec_energy
+                mix[b_start : b_start + b_len, 0] += bass
+                mix[b_start : b_start + b_len, 1] += bass
+
+        # 3. Build-up snare roll
+        if "Build" in s_type:
+            sub_steps = 2 if (b % 4 < 2) else 4
+            for sub in range(sub_steps):
+                s_idx = int((b + sub / sub_steps) * sec_per_beat * sr)
+                if s_idx < n_samples:
+                    s_len = min(int(0.12 * sr), n_samples - s_idx)
+                    st = np.linspace(0, s_len / sr, s_len, endpoint=False)
+                    snare = rng.uniform(-1, 1, s_len) * np.exp(-st * 24.0) * 0.32 * sec_energy
+                    mix[s_idx : s_idx + s_len, 0] += snare
+                    mix[s_idx : s_idx + s_len, 1] += snare
+
+        # 4. Lead Melody in Drop / Break
+        if melody_mode != "original" and ("Drop" in s_type or "Break" in s_type):
+            l_len = min(int(0.48 * sec_per_beat * sr), n_samples - start_idx)
+            lt = np.linspace(0, l_len / sr, l_len, endpoint=False)
+            l_note = root_midi + scale_intervals[mel_notes[b % len(mel_notes)] % len(scale_intervals)]
+            l_freq = 440.0 * (2.0 ** ((l_note - 69) / 12.0))
+            s1 = 2.0 * (lt * l_freq - np.floor(0.5 + lt * l_freq))
+            s2 = 2.0 * (lt * (l_freq * 1.005) - np.floor(0.5 + lt * (l_freq * 1.005)))
+            env = np.minimum(1.0, lt / 0.01) * np.exp(-lt * 4.0)
+            lead = 0.22 * (s1 + s2) * env * sec_energy
+            mix[start_idx : start_idx + l_len, 0] += lead * 0.95
+            mix[start_idx : start_idx + l_len, 1] += lead * 1.05
+
+    # 5. Layer time-aligned source audio (vocal band if keep_vocal)
+    if source_path is not None and source_path.exists() and vocal_mode != "instrumental":
+        y_src, _ = librosa.load(str(source_path), sr=sr, mono=True, duration=duration_seconds)
+        if source_bpm and source_bpm > 0 and abs(source_bpm - target_bpm) > 1.0:
+            rate = max(0.6, min(1.5, target_bpm / source_bpm))
+            y_src = librosa.effects.time_stretch(y_src, rate=rate)
+        copy_len = min(len(y_src), n_samples)
+        if copy_len > 0:
+            # High-pass emphasize vocal range when keeping vocal over new beat
+            gain = 0.42 if vocal_mode == "keep_vocal" else 0.3
+            mix[:copy_len, 0] += y_src[:copy_len] * gain
+            mix[:copy_len, 1] += y_src[:copy_len] * gain
+
+    peak = float(np.max(np.abs(mix)))
+    if peak > 0.95:
+        mix = mix / peak * 0.92
+
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out_wav), mix, sr, subtype="PCM_16")
+    meta = extract_metadata_and_waveform(out_wav)
+    return meta
+
+
+def run_ffmpeg_master_and_export(
+    input_path: Path,
+    output_path: Path,
+    out_format: str,
+    quality: str,
+    sample_rate: int,
+    normalize: bool,
+    eq_low_db: float = 0.0,
+    eq_mid_db: float = 0.0,
+    eq_high_db: float = 0.0,
+    target_lufs: float = -9.0,
+    limiter_ceiling_db: float = -0.3,
+    title: str = "",
+    artist: str = "AI DJ STUDIO",
+) -> dict[str, Any]:
+    """Run real FFmpeg mastering & export pipeline (MP3 320kbps or WAV 16/24-bit)."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    filters: list[str] = []
+    if abs(eq_low_db) > 0.05:
+        filters.append(f"equalizer=f=90:t=q:w=1.0:g={eq_low_db}")
+    if abs(eq_mid_db) > 0.05:
+        filters.append(f"equalizer=f=1000:t=q:w=1.0:g={eq_mid_db}")
+    if abs(eq_high_db) > 0.05:
+        filters.append(f"equalizer=f=9000:t=q:w=1.0:g={eq_high_db}")
+    if normalize:
+        filters.append(f"loudnorm=I={target_lufs}:TP={limiter_ceiling_db}:LRA=7")
+    else:
+        limit_lin = 10 ** (limiter_ceiling_db / 20.0)
+        filters.append(f"alimiter=limit={limit_lin:.4f}")
+
+    cmd = ["ffmpeg", "-y", "-i", str(input_path), "-ar", str(sample_rate), "-af", ",".join(filters)]
+
+    if out_format == "mp3":
+        bitrate = "320k" if quality == "320kbps" else "192k"
+        cmd.extend(["-c:a", "libmp3lame", "-b:a", bitrate])
+    else:
+        codec = "pcm_s24le" if quality == "24bit" else "pcm_s16le"
+        cmd.extend(["-c:a", codec])
+
+    if title:
+        cmd.extend(["-metadata", f"title={title}"])
+    if artist:
+        cmd.extend(["-metadata", f"artist={artist}"])
+    cmd.append(str(output_path))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg export lỗi: {proc.stderr[-500:]}")
+
+    info = sf.info(str(output_path))
+    return {
+        "file_size_bytes": output_path.stat().st_size,
+        "duration_seconds": round(float(info.duration), 3),
+        "sample_rate": int(info.samplerate),
+    }

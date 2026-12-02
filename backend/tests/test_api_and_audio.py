@@ -1,0 +1,178 @@
+"""Comprehensive Backend Unit, Integration, Audio Engine & E2E Tests."""
+
+import io
+from pathlib import Path
+import numpy as np
+import soundfile as sf
+from fastapi.testclient import TestClient
+
+from app.core.config import get_settings
+from app.main import app
+
+
+def _make_test_wav_bytes(duration_sec: float = 4.0, bpm: float = 140.0) -> bytes:
+    """Synthesize a real 140 BPM pulsed WAV file in memory for audio tests."""
+    sr = 44100
+    n = int(duration_sec * sr)
+    t = np.linspace(0, duration_sec, n, endpoint=False)
+    sig = 0.25 * np.sin(2 * np.pi * 220.0 * t)
+    sec_per_beat = 60.0 / bpm
+    for b in range(int(duration_sec / sec_per_beat)):
+        idx = int(b * sec_per_beat * sr)
+        k_len = min(int(0.12 * sr), n - idx)
+        if k_len > 0:
+            kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
+            sig[idx : idx + k_len] += 0.65 * np.sin(2 * np.pi * 60.0 * kt) * np.exp(-kt * 18.0)
+    buf = io.BytesIO()
+    sf.write(buf, sig.astype(np.float32), sr, format="WAV", subtype="PCM_16")
+    return buf.getvalue()
+
+
+def _auth_headers(client: TestClient) -> dict[str, str]:
+    settings = get_settings()
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": settings.owner_email, "password": settings.owner_password},
+    )
+    assert resp.status_code == 200
+    token = resp.json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_health_and_auth_protection():
+    with TestClient(app) as client:
+        r = client.get("/health")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+
+        # Unauthenticated request must fail
+        r_unauth = client.get("/api/projects")
+        assert r_unauth.status_code == 401
+
+
+def test_full_e2e_audio_production_pipeline():
+    """E2E: Login -> Create Project -> Upload WAV -> Analyze -> Stems Status -> Generate Beat -> Remix -> Assistant -> Mastering -> Export MP3/WAV -> Download."""
+    with TestClient(app) as client:
+        headers = _auth_headers(client)
+
+        # 1. Create Project
+        p_resp = client.post(
+            "/api/projects",
+            headers=headers,
+            json={"name": "E2E Vinahouse Club", "genre": "vinahouse", "target_bpm": 140.0, "target_key": "Am"},
+        )
+        assert p_resp.status_code == 201
+        project_id = p_resp.json()["id"]
+
+        # 2. Upload real WAV
+        wav_bytes = _make_test_wav_bytes(duration_sec=5.0, bpm=140.0)
+        up_resp = client.post(
+            "/api/tracks/upload",
+            headers=headers,
+            data={"project_id": project_id, "title": "Test Kick Loop"},
+            files={"file": ("test_loop.wav", wav_bytes, "audio/wav")},
+        )
+        assert up_resp.status_code == 201
+        track = up_resp.json()
+        assert track["duration_seconds"] > 4.5
+        assert track["sample_rate"] == 44100
+        assert len(track["waveform_peaks"]) > 10
+        track_id = track["id"]
+
+        # 3. AI Music Analysis
+        an_resp = client.post(f"/api/analysis/analyze/{track_id}", headers=headers)
+        assert an_resp.status_code == 200
+        an = an_resp.json()
+        assert an["bpm"] > 0
+        assert an["musical_key"]
+        assert len(an["segments"]) >= 4
+
+        # 4. Stem Separation honest status (PENDING_CONFIGURATION without GPU worker)
+        st_resp = client.post(f"/api/stems/separate/{track_id}", headers=headers)
+        assert st_resp.status_code == 200
+        assert st_resp.json()["status"] in {"PENDING_CONFIGURATION", "COMPLETED"}
+
+        # 5. Beat Library
+        lib_resp = client.get("/api/library?genre=vinahouse", headers=headers)
+        assert lib_resp.status_code == 200
+        assert len(lib_resp.json()["items"]) >= 1
+
+        # 6. AI Music Generator (Real MIDI + WAV)
+        gen_resp = client.post(
+            "/api/generator/generate",
+            headers=headers,
+            json={"project_id": project_id, "name": "Test Beat", "gen_type": "full_beat", "genre": "vinahouse", "bpm": 140.0, "musical_key": "Am", "bars": 2},
+        )
+        assert gen_resp.status_code == 201
+        gen = gen_resp.json()
+        assert gen["midi_notes"] > 0
+        assert gen["duration_seconds"] > 1.0
+
+        # 7. AI Remix Producer (Real rendered WAV)
+        rm_resp = client.post(
+            "/api/remix/create",
+            headers=headers,
+            json={
+                "project_id": project_id,
+                "source_track_id": track_id,
+                "name": "Vinahouse Club Mix",
+                "genre": "vinahouse",
+                "bpm": 140.0,
+                "musical_key": "Am",
+                "target_duration_seconds": 8.0,
+                "vocal_mode": "keep_vocal",
+                "melody_mode": "ai_lead",
+            },
+        )
+        assert rm_resp.status_code == 201
+        remix = rm_resp.json()
+        remix_id = remix["id"]
+        assert remix["output_duration_seconds"] >= 7.5
+        assert len(remix["sections"]) == 6
+        assert len(remix["tracks"]) == 5
+
+        # Stream rendered remix audio & verify non-empty audio bytes
+        stream_path = remix["stream_url"].replace("http://localhost:8000", "")
+        st_audio = client.get(stream_path)
+        assert st_audio.status_code == 200
+        assert len(st_audio.content) > 10000
+
+        # 8. Vietnamese AI Producer Assistant
+        ai_resp = client.post(
+            "/api/assistant/chat",
+            headers=headers,
+            json={"project_id": project_id, "prompt": "Tăng BPM lên 142 và giữ nguyên vocal", "auto_execute": True},
+        )
+        assert ai_resp.status_code == 200
+        assert ai_resp.json()["interpretation"]["understood"] is True
+        assert ai_resp.json()["executed"]["applied_count"] == 2
+
+        # 9. Mastering
+        mas_resp = client.post(
+            "/api/mastering/evaluate",
+            headers=headers,
+            json={"project_id": project_id, "remix_version_id": remix_id, "mode": "auto", "preset": "club_loud"},
+        )
+        assert mas_resp.status_code == 200
+        assert "pre_lufs" in mas_resp.json()["diagnostics"]
+
+        # 10. Smart Export MP3 320kbps & Download
+        exp_resp = client.post(
+            "/api/export",
+            headers=headers,
+            json={
+                "project_id": project_id,
+                "remix_version_id": remix_id,
+                "format": "mp3",
+                "quality": "320kbps",
+                "sample_rate": 44100,
+                "normalize": True,
+            },
+        )
+        assert exp_resp.status_code == 201
+        exp = exp_resp.json()
+        assert exp["file_size_bytes"] > 10000
+        dl_path = exp["download_url"].replace("http://localhost:8000", "")
+        dl_resp = client.get(dl_path)
+        assert dl_resp.status_code == 200
+        assert len(dl_resp.content) == exp["file_size_bytes"]
