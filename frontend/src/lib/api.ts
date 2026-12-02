@@ -77,6 +77,16 @@ export const api = {
     fd.append("file", file);
     return request<any>("/api/tracks/upload", { method: "POST", body: fd });
   },
+  searchTracksByName: (query: string) =>
+    request<{ items: any[] }>("/api/tracks/search-name", {
+      method: "POST",
+      body: JSON.stringify({ query }),
+    }),
+  importTrackByUrl: (projectId: string, url: string, title = "") =>
+    request<any>("/api/tracks/import-url", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, url, title }),
+    }),
   deleteTrack: (trackId: string) => request<any>(`/api/tracks/${trackId}`, { method: "DELETE" }),
 
   analyzeTrack: (trackId: string) => request<any>(`/api/analysis/analyze/${trackId}`, { method: "POST" }),

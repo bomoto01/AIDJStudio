@@ -1,21 +1,42 @@
-"""Audio Import, Metadata Extraction, Signed URL Streaming, and Track Deletion."""
+"""Audio Import (File, Direct URL, Song Name Search), Metadata Extraction, Signed URL Streaming, and Track Deletion."""
 
 from pathlib import Path
+import subprocess
 from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
+import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.security import require_owner, verify_signed_media_token
 from app.models.entities import Project, SourceTrack, UsageLog
+from app.schemas.schemas import TrackImportUrlRequest, TrackSearchRequest
 from app.services.audio_engine import extract_metadata_and_waveform, validate_audio_extension
 from app.services.storage import StorageService
 
 router = APIRouter(tags=["Tracks & Media"])
+
+
+def _serialize_track(t: SourceTrack, storage: StorageService) -> dict:
+    return {
+        "id": t.id,
+        "project_id": t.project_id,
+        "title": t.title,
+        "original_filename": t.original_filename,
+        "format": t.format,
+        "file_size_bytes": t.file_size_bytes,
+        "duration_seconds": t.duration_seconds,
+        "sample_rate": t.sample_rate,
+        "channels": t.channels,
+        "waveform_peaks": t.waveform_peaks or [],
+        "source_url": t.source_url,
+        "stream_url": storage.get_signed_url(t.storage_key),
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+    }
 
 
 @router.get("/api/tracks/project/{project_id}")
@@ -31,25 +52,160 @@ def list_project_tracks(
         .order_by(SourceTrack.created_at.desc())
         .all()
     )
-    return {
-        "items": [
-            {
-                "id": t.id,
-                "project_id": t.project_id,
-                "title": t.title,
-                "original_filename": t.original_filename,
-                "format": t.format,
-                "file_size_bytes": t.file_size_bytes,
-                "duration_seconds": t.duration_seconds,
-                "sample_rate": t.sample_rate,
-                "channels": t.channels,
-                "waveform_peaks": t.waveform_peaks or [],
-                "stream_url": storage.get_signed_url(t.storage_key),
-                "created_at": t.created_at.isoformat() if t.created_at else None,
-            }
-            for t in tracks
-        ]
-    }
+    return {"items": [_serialize_track(t, storage) for t in tracks]}
+
+
+@router.post("/api/tracks/search-name")
+async def search_tracks_by_name(
+    body: TrackSearchRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+):
+    """Search public music catalog (iTunes Search API, free/no-key) returning real 30s audio previews."""
+    query = body.query.strip()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                "https://itunes.apple.com/search",
+                params={"term": query, "media": "music", "entity": "song", "limit": 8},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Không thể kết nối dịch vụ tìm kiếm nhạc công khai: {exc}",
+        ) from exc
+
+    results = []
+    for item in payload.get("results", []):
+        preview_url = item.get("previewUrl")
+        if not preview_url:
+            continue
+        results.append({
+            "title": item.get("trackName") or query,
+            "artist": item.get("artistName") or "Unknown",
+            "album": item.get("collectionName") or "",
+            "artwork_url": item.get("artworkUrl100") or "",
+            "preview_url": preview_url,
+            "duration_seconds": round((item.get("trackTimeMillis") or 30000) / 1000.0, 1),
+            "source_label": "Public Preview (30s Audio)",
+        })
+
+    return {"items": results}
+
+
+@router.post("/api/tracks/import-url", status_code=201)
+async def import_track_by_url(
+    body: TrackImportUrlRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    """Download real audio from a direct audio URL (.mp3/.wav/.flac/.m4a/.ogg), validate and import."""
+    project = db.query(Project).filter(Project.id == body.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+
+    url = body.url.strip()
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="Link phải bắt đầu bằng http:// hoặc https://.")
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.content
+            content_type = resp.headers.get("content-type", "").lower()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể tải audio từ link: {exc}") from exc
+
+    if len(data) == 0:
+        raise HTTPException(status_code=400, detail="Dữ liệu tải về từ link bị rỗng.")
+    if len(data) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"File vượt quá giới hạn {settings.max_upload_mb} MB.")
+
+    if "text/html" in content_type:
+        raise HTTPException(
+            status_code=400,
+            detail="Link này là trang web (HTML), không phải file audio trực tiếp. Hãy dùng link file .mp3/.wav/.flac hoặc dùng tab 'Tìm theo tên bài hát'.",
+        )
+
+    url_path = Path(url.split("?")[0])
+    raw_ext = url_path.suffix.lower().lstrip(".")
+    if raw_ext not in {"mp3", "wav", "flac", "m4a", "ogg", "aac"}:
+        if "mpeg" in content_type or "mp3" in content_type:
+            raw_ext = "mp3"
+        elif "wav" in content_type:
+            raw_ext = "wav"
+        elif "flac" in content_type:
+            raw_ext = "flac"
+        elif "mp4" in content_type or "m4a" in content_type or "aac" in content_type:
+            raw_ext = "m4a"
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Link không trả về định dạng audio được hỗ trợ (content-type: {content_type or 'unknown'}).",
+            )
+
+    storage = StorageService(settings)
+    track_id = str(uuid.uuid4())
+    final_ext = raw_ext if raw_ext in {"mp3", "wav", "flac"} else "wav"
+    storage_key = f"projects/{body.project_id}/sources/{track_id}.{final_ext}"
+    local_final = storage.local_path_for(storage_key)
+
+    if raw_ext in {"mp3", "wav", "flac"}:
+        storage.save_bytes(storage_key, data, content_type=content_type or f"audio/{final_ext}")
+    else:
+        # Convert m4a/ogg/aac to real WAV using FFmpeg
+        tmp_path = storage.local_path_for(f"tmp/{track_id}.{raw_ext}")
+        tmp_path.write_bytes(data)
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(tmp_path), "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le", str(local_final)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tmp_path.exists():
+            tmp_path.unlink()
+        if proc.returncode != 0:
+            raise HTTPException(status_code=400, detail="Không thể giải mã audio từ link này.")
+        storage.save_file(storage_key, local_final, "audio/wav")
+
+    local_file = storage.ensure_local_copy(storage_key)
+    try:
+        meta = extract_metadata_and_waveform(local_file)
+    except Exception as exc:
+        storage.delete(storage_key)
+        raise HTTPException(status_code=400, detail=f"Dữ liệu audio không hợp lệ: {exc}") from exc
+
+    file_size = local_file.stat().st_size
+    track = SourceTrack(
+        id=track_id,
+        project_id=body.project_id,
+        title=body.title.strip() or url_path.stem or "Imported Track",
+        original_filename=url_path.name or f"{track_id}.{final_ext}",
+        format=final_ext,
+        storage_key=storage_key,
+        storage_provider=storage.provider_name,
+        file_size_bytes=file_size,
+        duration_seconds=meta["duration_seconds"],
+        sample_rate=meta["sample_rate"],
+        channels=meta["channels"],
+        waveform_peaks=meta["waveform_peaks"],
+        source_url=url,
+    )
+    db.add(track)
+    db.add(
+        UsageLog(
+            action="track.import_url",
+            resource_type="storage",
+            bytes_delta=file_size,
+            meta={"project_id": body.project_id, "track_id": track_id, "source_url": url},
+        )
+    )
+    db.commit()
+    db.refresh(track)
+    return _serialize_track(track, storage)
 
 
 @router.post("/api/tracks/upload", status_code=201)
@@ -115,19 +271,7 @@ async def upload_track(
     )
     db.commit()
     db.refresh(track)
-
-    return {
-        "id": track.id,
-        "project_id": track.project_id,
-        "title": track.title,
-        "format": track.format,
-        "file_size_bytes": track.file_size_bytes,
-        "duration_seconds": track.duration_seconds,
-        "sample_rate": track.sample_rate,
-        "channels": track.channels,
-        "waveform_peaks": track.waveform_peaks,
-        "stream_url": storage.get_signed_url(track.storage_key),
-    }
+    return _serialize_track(track, storage)
 
 
 @router.delete("/api/tracks/{track_id}")

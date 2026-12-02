@@ -113,3 +113,14 @@ class AssistantExecuteRequest(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     settings: dict[str, Any]
+
+
+class TrackImportUrlRequest(BaseModel):
+    project_id: str
+    url: str = Field(min_length=8, max_length=1024)
+    title: str = ""
+
+
+class TrackSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+

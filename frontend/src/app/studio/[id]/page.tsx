@@ -54,8 +54,12 @@ export default function StudioWorkspacePage() {
   const [errMsg, setErrMsg] = useState("");
 
   // Form states
+  const [importMode, setImportMode] = useState<"file" | "url" | "search">("file");
   const [uploadTitle, setUploadTitle] = useState("");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [importUrl, setImportUrl] = useState("");
+  const [songQuery, setSongQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<any[]>([]);
   const [genType, setGenType] = useState("full_beat");
   const [genGenre, setGenGenre] = useState("vinahouse");
   const [genBpm, setGenBpm] = useState(140);
@@ -254,37 +258,171 @@ export default function StudioWorkspacePage() {
           {activeTab === "import" && (
             <div className="space-y-5">
               <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
-                <h2 className="text-base font-bold text-white">Import Nhạc Gốc (MP3 / WAV / FLAC)</h2>
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  <input
-                    value={uploadTitle}
-                    onChange={(e) => setUploadTitle(e.target.value)}
-                    placeholder="Tên bài hát (tùy chọn)"
-                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
-                  />
-                  <input
-                    type="file"
-                    accept=".mp3,.wav,.flac"
-                    onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-slate-300"
-                  />
-                  <button
-                    disabled={!uploadFile}
-                    onClick={() =>
-                      runAction("Đang upload & trích xuất metadata...", async () => {
-                        if (!uploadFile) return;
-                        const t = await api.uploadTrack(projectId, uploadTitle, uploadFile);
-                        setSelectedTrackId(t.id);
-                        setUploadTitle("");
-                        setUploadFile(null);
-                        await refetchTracks();
-                      })
-                    }
-                    className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
-                  >
-                    Tải Lên Cloud Storage
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h2 className="text-base font-bold text-white">Import Nhạc Gốc</h2>
+                  <div className="flex rounded-lg border border-studio-border bg-[#0b0f18] p-1 text-xs">
+                    <button
+                      onClick={() => setImportMode("file")}
+                      className={`rounded-md px-3 py-1.5 font-medium transition ${importMode === "file" ? "bg-studio-cyan text-slate-950" : "text-slate-300 hover:text-white"}`}
+                    >
+                      Tải File (MP3/WAV/FLAC)
+                    </button>
+                    <button
+                      onClick={() => setImportMode("url")}
+                      className={`rounded-md px-3 py-1.5 font-medium transition ${importMode === "url" ? "bg-studio-cyan text-slate-950" : "text-slate-300 hover:text-white"}`}
+                    >
+                      Nhập Link Bài Hát
+                    </button>
+                    <button
+                      onClick={() => setImportMode("search")}
+                      className={`rounded-md px-3 py-1.5 font-medium transition ${importMode === "search" ? "bg-studio-cyan text-slate-950" : "text-slate-300 hover:text-white"}`}
+                    >
+                      Tìm Theo Tên Bài Hát
+                    </button>
+                  </div>
                 </div>
+
+                {importMode === "file" && (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    <input
+                      value={uploadTitle}
+                      onChange={(e) => setUploadTitle(e.target.value)}
+                      placeholder="Tên bài hát (tùy chọn)"
+                      className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                    />
+                    <input
+                      type="file"
+                      accept=".mp3,.wav,.flac"
+                      onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                      className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-xs text-slate-300"
+                    />
+                    <button
+                      disabled={!uploadFile}
+                      onClick={() =>
+                        runAction("Đang upload & trích xuất metadata...", async () => {
+                          if (!uploadFile) return;
+                          const t = await api.uploadTrack(projectId, uploadTitle, uploadFile);
+                          setSelectedTrackId(t.id);
+                          setUploadTitle("");
+                          setUploadFile(null);
+                          await refetchTracks();
+                        })
+                      }
+                      className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                    >
+                      Tải Lên Cloud Storage
+                    </button>
+                  </div>
+                )}
+
+                {importMode === "url" && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <input
+                        value={uploadTitle}
+                        onChange={(e) => setUploadTitle(e.target.value)}
+                        placeholder="Tên bài hát (tùy chọn)"
+                        className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                      />
+                      <input
+                        value={importUrl}
+                        onChange={(e) => setImportUrl(e.target.value)}
+                        placeholder="https://.../song.mp3 hoặc link audio trực tiếp"
+                        className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                      />
+                      <button
+                        disabled={!importUrl.trim()}
+                        onClick={() =>
+                          runAction("Đang tải audio từ link & phân tích...", async () => {
+                            const t = await api.importTrackByUrl(projectId, importUrl.trim(), uploadTitle);
+                            setSelectedTrackId(t.id);
+                            setImportUrl("");
+                            setUploadTitle("");
+                            await refetchTracks();
+                          })
+                        }
+                        className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-slate-950 disabled:opacity-40"
+                      >
+                        Nạp Audio Từ Link
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Hỗ trợ link file audio trực tiếp (.mp3, .wav, .flac, .m4a, .ogg). Không giả lập audio từ link trang web HTML.
+                    </p>
+                  </div>
+                )}
+
+                {importMode === "search" && (
+                  <div className="space-y-3">
+                    <div className="flex gap-2">
+                      <input
+                        value={songQuery}
+                        onChange={(e) => setSongQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && songQuery.trim()) {
+                            runAction("Đang tìm bài hát...", async () => {
+                              const res = await api.searchTracksByName(songQuery.trim());
+                              setSearchResults(res.items || []);
+                            });
+                          }
+                        }}
+                        placeholder="Nhập tên bài hát hoặc nghệ sĩ (VD: Alan Walker Faded, Sơn Tùng, Vinahouse...)"
+                        className="flex-1 rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                      />
+                      <button
+                        disabled={!songQuery.trim()}
+                        onClick={() =>
+                          runAction("Đang tìm bài hát...", async () => {
+                            const res = await api.searchTracksByName(songQuery.trim());
+                            setSearchResults(res.items || []);
+                          })
+                        }
+                        className="rounded-lg bg-studio-violet px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                      >
+                        Tìm Bài Hát
+                      </button>
+                    </div>
+
+                    {searchResults.length > 0 && (
+                      <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                        {searchResults.map((item, idx) => (
+                          <div key={idx} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-studio-border bg-[#0b0f18] p-2.5 text-xs">
+                            <div className="flex items-center gap-3">
+                              {item.artwork_url && (
+                                <img src={item.artwork_url} alt={item.title} className="h-10 w-10 rounded object-cover" />
+                              )}
+                              <div>
+                                <div className="font-semibold text-white">{item.title}</div>
+                                <div className="text-[11px] text-slate-400">
+                                  {item.artist} • {item.source_label}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <audio controls src={item.preview_url} className="h-8 w-44" />
+                              <button
+                                onClick={() =>
+                                  runAction(`Đang nạp "${item.title}" vào Studio...`, async () => {
+                                    const t = await api.importTrackByUrl(
+                                      projectId,
+                                      item.preview_url,
+                                      `${item.title} - ${item.artist}`
+                                    );
+                                    setSelectedTrackId(t.id);
+                                    await refetchTracks();
+                                  })
+                                }
+                                className="rounded bg-studio-cyan px-3 py-1.5 font-semibold text-slate-950"
+                              >
+                                Nạp Vào Studio
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-3">
