@@ -175,6 +175,10 @@ def test_m6_library_search_favorite_and_upload(tmp_path: Path):
     assert up_res.json()["license"]["spdx_id"] == "CC0-1.0"
     assert up_res.json()["stream_url"]
 
+    del_res = client.delete(f"/api/library/{up_res.json()['id']}", headers=headers)
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted"] is True
+
 
 def test_m6_mastering_flac_mono_and_async_worker_export(tmp_path: Path):
     headers = _auth_headers()

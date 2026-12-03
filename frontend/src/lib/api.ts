@@ -153,6 +153,8 @@ export const api = {
     request<{ id: string; is_favorite: boolean }>(`/api/library/${itemId}/favorite`, { method: "POST" }),
   uploadLibrarySample: (formData: FormData) =>
     request<any>("/api/library/upload", { method: "POST", body: formData }),
+  deleteLibraryItem: (itemId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/library/${itemId}`, { method: "DELETE" }),
 
   evaluateMastering: (payload: Record<string, any>) =>
     request<any>("/api/mastering/evaluate", { method: "POST", body: JSON.stringify(payload) }),

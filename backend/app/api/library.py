@@ -279,3 +279,22 @@ async def upload_library_sample(
             "commercial_allowed": lic.commercial_allowed,
         },
     }
+
+
+@router.delete("/{item_id}")
+def delete_library_item(
+    item_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    item = db.query(BeatLibraryItem).filter(BeatLibraryItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Không tìm thấy sample trong thư viện")
+    if item.storage_key:
+        try:
+            StorageService().delete_file(item.storage_key)
+        except Exception:
+            pass
+    db.delete(item)
+    db.commit()
+    return {"deleted": True, "id": item_id}

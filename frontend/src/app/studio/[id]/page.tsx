@@ -840,6 +840,20 @@ export default function StudioWorkspacePage() {
                           ★
                         </button>
                         <span className="rounded bg-studio-cyan/15 px-2 py-0.5 text-[10px] text-studio-cyan">{it.category}</span>
+                        <button
+                          type="button"
+                          aria-label={`Xóa ${it.name}`}
+                          onClick={async () => {
+                            await runAction("Đang xóa sample...", async () => {
+                              await api.deleteLibraryItem(it.id);
+                              await refetchLibrary();
+                            });
+                          }}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-500/15 hover:text-rose-300"
+                          title="Xóa sample"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                     <div className="flex gap-3 font-mono text-[11px] text-slate-400">

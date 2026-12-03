@@ -66,69 +66,73 @@ def _call_gemini_structured(prompt: str, project: Project, api_key: str, context
     """Call Gemini REST API from backend only using x-goog-api-key header with retry on 429/500/503."""
     proj_ctx = context_str or f"genre={project.genre}, bpm={project.target_bpm}, key={project.target_key}"
     sys_prompt = (
-        "Bạn là AI Producer Assistant cho AI DJ STUDIO. "
-        "Chuyển câu lệnh tiếng Việt thành JSON hợp lệ gồm `reply` (tiếng Việt) và `actions` (mảng). "
-        f"Chỉ dùng các action type trong: {sorted(ALLOWED_ACTIONS)}. "
+        "Bạn là AI Producer Assistant chuyên nghiệp cho AI DJ STUDIO. "
+        "Trả lời bằng JSON hợp lệ gồm `reply` (tiếng Việt, hữu ích, súc tích) và `actions` (mảng). "
+        "Nếu người dùng hỏi tư vấn mix nhạc, chọn bài, phối khí hoặc kỹ thuật DJ thì trả lời trực tiếp vào `reply` và để `actions` rỗng `[]`. "
+        f"Nếu có lệnh chỉnh sửa dự án, chỉ dùng các action type trong: {sorted(ALLOWED_ACTIONS)}. "
         f"Thể loại hợp lệ: {list(GENRE_PRESETS.keys())}. "
         f"Ngữ cảnh dự án hiện tại: {proj_ctx}."
     )
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
     headers = {"x-goog-api-key": api_key, "Content-Type": "application/json"}
     body = {
         "contents": [{"parts": [{"text": f"{sys_prompt}\n\nYêu cầu người dùng: {prompt}"}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
     }
 
-    for attempt in range(2):
-        try:
-            resp = httpx.post(url, headers=headers, json=body, timeout=10.0)
-            if resp.status_code in {429, 500, 502, 503, 504}:
+    for model_name in ("gemini-3.8-flash", "gemini-2.5-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        for attempt in range(2):
+            try:
+                resp = httpx.post(url, headers=headers, json=body, timeout=8.0)
+                if resp.status_code == 404:
+                    break
+                if resp.status_code in {429, 500, 502, 503, 504}:
+                    if attempt == 0:
+                        time.sleep(0.3)
+                        continue
+                    return None
+                if resp.status_code != 200:
+                    return None
+
+                data = resp.json()
+                raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(raw_text)
+                if not isinstance(parsed, dict):
+                    return None
+
+                raw_actions = parsed.get("actions")
+                if not isinstance(raw_actions, list):
+                    raw_actions = []
+
+                valid_actions: list[dict[str, Any]] = []
+                for a in raw_actions:
+                    if (
+                        isinstance(a, dict)
+                        and a.get("type") in ALLOWED_ACTIONS
+                        and isinstance(a.get("params", {}), dict)
+                    ):
+                        valid_actions.append({"type": a["type"], "params": a.get("params", {})})
+
+                reply_text = parsed.get("reply")
+                if not isinstance(reply_text, str) or not reply_text.strip():
+                    reply_text = "Đã phân tích yêu cầu qua Gemini." if valid_actions else ""
+
+                if valid_actions or reply_text:
+                    return {
+                        "understood": bool(valid_actions),
+                        "reply": reply_text or "Không tìm thấy hành động hợp lệ trong yêu cầu.",
+                        "actions": valid_actions,
+                        "requires_confirmation": any(
+                            a["type"] in {"create_remix_version", "update_genre", "export_project"} for a in valid_actions
+                        ),
+                        "llm_provider": "Gemini 3.8 Flash + Validator" if model_name == "gemini-3.8-flash" else "Gemini 2.5 Flash + Validator",
+                    }
+                return None
+            except (httpx.TimeoutException, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
                 if attempt == 0:
-                    time.sleep(0.3)
+                    time.sleep(0.2)
                     continue
                 return None
-            if resp.status_code != 200:
-                return None
-
-            data = resp.json()
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-            parsed = json.loads(raw_text)
-            if not isinstance(parsed, dict):
-                return None
-
-            raw_actions = parsed.get("actions")
-            if not isinstance(raw_actions, list):
-                raw_actions = []
-
-            valid_actions: list[dict[str, Any]] = []
-            for a in raw_actions:
-                if (
-                    isinstance(a, dict)
-                    and a.get("type") in ALLOWED_ACTIONS
-                    and isinstance(a.get("params", {}), dict)
-                ):
-                    valid_actions.append({"type": a["type"], "params": a.get("params", {})})
-
-            reply_text = parsed.get("reply")
-            if not isinstance(reply_text, str) or not reply_text.strip():
-                reply_text = "Đã phân tích yêu cầu qua Gemini." if valid_actions else ""
-
-            if valid_actions or reply_text:
-                return {
-                    "understood": bool(valid_actions),
-                    "reply": reply_text or "Không tìm thấy hành động hợp lệ trong yêu cầu.",
-                    "actions": valid_actions,
-                    "requires_confirmation": any(
-                        a["type"] in {"create_remix_version", "update_genre", "export_project"} for a in valid_actions
-                    ),
-                    "llm_provider": "Gemini 3.8 Flash + Validator",
-                }
-            return None
-        except (httpx.TimeoutException, httpx.HTTPError, ValueError, KeyError, IndexError, TypeError):
-            if attempt == 0:
-                time.sleep(0.2)
-                continue
-            return None
     return None
 
 
