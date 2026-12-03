@@ -1,7 +1,9 @@
 """Audio Import (File, Direct URL, Song Name Search), Metadata Extraction, Signed URL Streaming, and Track Deletion."""
 
+import asyncio
 from pathlib import Path
 import subprocess
+import tempfile
 from typing import Annotated
 import uuid
 
@@ -9,6 +11,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 import httpx
 from sqlalchemy.orm import Session
+import yt_dlp
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
@@ -197,6 +200,37 @@ async def find_compatible_mix_tracks(
     }
 
 
+def _extract_audio_with_ytdlp(url: str, max_mb: int) -> tuple[str, bytes]:
+    """Extract real audio (MP3) from SoundCloud, TikTok, YouTube, etc. via yt-dlp + FFmpeg."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_tmpl = str(Path(tmpdir) / "track.%(ext)s")
+        ydl_opts = {
+            "format": "bestaudio/best",
+            "outtmpl": out_tmpl,
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "max_filesize": max_mb * 1024 * 1024,
+            "postprocessors": [
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192",
+                }
+            ],
+        }
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            title = str(info.get("title") or "Imported Track")[:140]
+        mp3_files = list(Path(tmpdir).glob("*.mp3"))
+        if not mp3_files:
+            raise RuntimeError("Không trích xuất được file audio từ nền tảng này.")
+        data = mp3_files[0].read_bytes()
+        if not data:
+            raise RuntimeError("File audio trích xuất bị rỗng.")
+        return title, data
+
+
 @router.post("/api/tracks/import-url", status_code=201)
 async def import_track_by_url(
     body: TrackImportUrlRequest,
@@ -204,7 +238,7 @@ async def import_track_by_url(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ):
-    """Download real audio from a direct audio URL (.mp3/.wav/.flac/.m4a/.ogg), validate and import."""
+    """Download real audio from direct URL or web platforms (SoundCloud, TikTok, YouTube, etc.)."""
     project = db.query(Project).filter(Project.id == body.project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
@@ -213,28 +247,40 @@ async def import_track_by_url(
     if not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(status_code=400, detail="Link phải bắt đầu bằng http:// hoặc https://.")
 
+    data = b""
+    content_type = ""
+    extracted_title = ""
+    use_ytdlp = False
+
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
             resp = await client.get(url)
             resp.raise_for_status()
-            data = resp.content
             content_type = resp.headers.get("content-type", "").lower()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Không thể tải audio từ link: {exc}") from exc
+            if "text/html" in content_type or "application/xhtml" in content_type:
+                use_ytdlp = True
+            else:
+                data = resp.content
+    except Exception:
+        use_ytdlp = True
+
+    if use_ytdlp:
+        try:
+            extracted_title, data = await asyncio.to_thread(_extract_audio_with_ytdlp, url, settings.max_upload_mb)
+            content_type = "audio/mpeg"
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Không thể trích xuất audio từ link này (nền tảng nguồn có thể đang chặn server hoặc link không hợp lệ): {str(exc)[:180]}",
+            ) from exc
 
     if len(data) == 0:
         raise HTTPException(status_code=400, detail="Dữ liệu tải về từ link bị rỗng.")
     if len(data) > settings.max_upload_mb * 1024 * 1024:
         raise HTTPException(status_code=413, detail=f"File vượt quá giới hạn {settings.max_upload_mb} MB.")
 
-    if "text/html" in content_type:
-        raise HTTPException(
-            status_code=400,
-            detail="Link này là trang web (HTML), không phải file audio trực tiếp. Hãy dùng link file .mp3/.wav/.flac hoặc dùng tab 'Tìm theo tên bài hát'.",
-        )
-
     url_path = Path(url.split("?")[0])
-    raw_ext = url_path.suffix.lower().lstrip(".")
+    raw_ext = "mp3" if use_ytdlp else url_path.suffix.lower().lstrip(".")
     if raw_ext not in {"mp3", "wav", "flac", "m4a", "ogg", "aac"}:
         if "mpeg" in content_type or "mp3" in content_type:
             raw_ext = "mp3"
@@ -257,7 +303,11 @@ async def import_track_by_url(
     local_final = storage.local_path_for(storage_key)
 
     if raw_ext in {"mp3", "wav", "flac"}:
-        storage.save_bytes(storage_key, data, content_type=content_type or f"audio/{final_ext}")
+        res_id = quota_guard.reserve(len(data))
+        try:
+            storage.save_bytes(storage_key, data, content_type=content_type or f"audio/{final_ext}")
+        finally:
+            quota_guard.release(res_id)
     else:
         # Convert m4a/ogg/aac to real WAV using FFmpeg
         tmp_path = storage.local_path_for(f"tmp/{track_id}.{raw_ext}")
@@ -285,8 +335,8 @@ async def import_track_by_url(
     track = SourceTrack(
         id=track_id,
         project_id=body.project_id,
-        title=body.title.strip() or url_path.stem or "Imported Track",
-        original_filename=url_path.name or f"{track_id}.{final_ext}",
+        title=body.title.strip() or extracted_title or url_path.stem or "Imported Track",
+        original_filename=f"{extracted_title}.mp3" if extracted_title else (url_path.name or f"{track_id}.{final_ext}"),
         format=final_ext,
         storage_key=storage_key,
         storage_provider=storage.provider_name,

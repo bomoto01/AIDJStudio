@@ -417,7 +417,7 @@ export default function StudioWorkspacePage() {
                       <input
                         value={importUrl}
                         onChange={(e) => setImportUrl(e.target.value)}
-                        placeholder="https://.../song.mp3 hoặc link audio trực tiếp"
+                        placeholder="https://soundcloud.com/... | https://youtube.com/... | https://tiktok.com/... | .mp3"
                         className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
                       />
                       <button
@@ -437,7 +437,7 @@ export default function StudioWorkspacePage() {
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Hỗ trợ link file audio trực tiếp (.mp3, .wav, .flac, .m4a, .ogg). Không giả lập audio từ link trang web HTML.
+                      Hỗ trợ trích xuất audio từ link SoundCloud, TikTok, YouTube và link file trực tiếp (.mp3, .wav, .flac, .m4a, .ogg).
                     </p>
                   </div>
                 )}
