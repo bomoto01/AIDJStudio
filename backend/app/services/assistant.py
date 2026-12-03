@@ -53,9 +53,11 @@ def _build_project_context(db: Session | None, project: Project) -> str:
     latest_track = db.query(SourceTrack).filter(SourceTrack.project_id == project.id).order_by(SourceTrack.created_at.desc()).first()
     analysis_str = "chưa phân tích"
     if latest_track:
-        ana = db.query(AudioAnalysis).filter(AudioAnalysis.source_track_id == latest_track.id).first()
+        ana = db.query(AudioAnalysis).filter(AudioAnalysis.track_id == latest_track.id).first()
         if ana:
-            analysis_str = f"detected_bpm={ana.bpm}, detected_key={ana.musical_key}, duration={ana.duration_seconds}s"
+            analysis_str = f"track={latest_track.original_filename}, detected_bpm={ana.bpm}, detected_key={ana.musical_key}, duration={latest_track.duration_seconds}s"
+        else:
+            analysis_str = f"track={latest_track.original_filename}, duration={latest_track.duration_seconds}s"
     return (
         f"genre={project.genre}, target_bpm={project.target_bpm}, target_key={project.target_key}, "
         f"tracks={tracks_cnt}, remixes={remixes_cnt}, active_jobs={jobs_cnt}, analysis=({analysis_str})"
