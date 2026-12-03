@@ -999,19 +999,24 @@ export default function StudioWorkspacePage() {
                   <div className="flex items-center gap-2 text-sm font-bold text-studio-violet">
                     <Wand2 className="h-4 w-4" /> Học Style Từ Bản Remix Mẫu → Phối Bài Mới
                   </div>
+                  <p className="text-[11px] text-slate-400">
+                    B1: Chọn bài mẫu ở danh sách track → bấm <strong>Học Từ Bài Đang Chọn</strong>. B2: Chọn bài mới muốn biến tấu → bấm <strong>Phối Bài Mới Theo Style Này</strong>.
+                  </p>
                   <div className="flex gap-2">
                     <input
                       value={refProfileName}
                       onChange={(e) => setRefProfileName(e.target.value)}
-                      placeholder="Tên Style (VD: Vinahouse Club Mẫu)"
+                      placeholder="Tên Style (tự điền nếu để trống)"
                       className="flex-1 rounded border border-studio-border bg-[#0b0f18] px-2.5 py-1.5 text-xs text-white"
                     />
                     <button
-                      disabled={!activeTrackId || !refProfileName.trim()}
+                      disabled={!activeTrackId}
                       onClick={() =>
                         runAction("Đang trích xuất DNA từ bản remix mẫu...", async () => {
                           if (!activeTrackId) return;
-                          const prof = await api.learnReference(projectId, activeTrackId, refProfileName.trim());
+                          const activeTrack = tracks.find((t: any) => t.id === activeTrackId);
+                          const styleName = refProfileName.trim() || `Style ${activeTrack?.title || "Mẫu"}`;
+                          const prof = await api.learnReference(projectId, activeTrackId, styleName);
                           setSelectedRefProfileId(prof.id);
                           setRefProfileName("");
                           await refetchRefProfiles();

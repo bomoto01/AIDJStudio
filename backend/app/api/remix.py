@@ -436,24 +436,28 @@ def learn_reference_remix_style(
     local_file = storage.ensure_local_copy(track.storage_key)
     res = analyze_audio_file(local_file)
 
-    inferred_genre = "vinahouse" if res["bpm"] >= 136 else ("viet_remix" if res["bpm"] >= 130 else "edm")
+    raw_bpm = float(res.get("bpm") or 140.0)
+    safe_bpm = max(60.0, min(200.0, raw_bpm if raw_bpm > 0 else 140.0))
+    raw_key = str(res.get("musical_key") or "Am")
+    safe_key = "Am" if raw_key.lower() == "unknown" else raw_key[:16]
+    inferred_genre = "vinahouse" if safe_bpm >= 136 else ("viet_remix" if safe_bpm >= 130 else "edm")
     arrangement = []
-    for seg in res["segments"]:
-        dur_s = max(4.0, seg["end_time"] - seg["start_time"])
-        bars = max(4, min(16, int(round(dur_s * res["bpm"] / 240.0 / 4.0) * 4) or 8))
-        sec_type = "Drop 1" if seg["label"] in ("Drop", "Chorus") else ("Build-up" if seg["label"] == "Pre-Chorus" else seg["label"])
-        arrangement.append({"section_type": sec_type, "bars": bars, "energy": seg["energy_level"]})
+    for seg in res.get("segments") or []:
+        dur_s = max(4.0, float(seg.get("end_time", 8.0)) - float(seg.get("start_time", 0.0)))
+        bars = max(4, min(16, int(round(dur_s * safe_bpm / 240.0 / 4.0) * 4) or 8))
+        sec_type = "Drop 1" if seg.get("label") in ("Drop", "Chorus") else ("Build-up" if seg.get("label") == "Pre-Chorus" else str(seg.get("label", "Main")))
+        arrangement.append({"section_type": sec_type, "bars": bars, "energy": float(seg.get("energy_level", 0.75))})
 
     profile = {
         "id": str(uuid.uuid4()),
-        "name": body.profile_name,
+        "name": (body.profile_name or "").strip() or f"Style: {track.title}",
         "source_track_title": track.title,
         "genre": inferred_genre,
-        "bpm": res["bpm"],
-        "musical_key": res["musical_key"],
-        "energy": res["energy"],
-        "mood": res["mood"],
-        "loudness_lufs": res["loudness_lufs"],
+        "bpm": round(safe_bpm, 1),
+        "musical_key": safe_key,
+        "energy": float(res.get("energy") or 0.8),
+        "mood": str(res.get("mood") or "Energetic"),
+        "loudness_lufs": float(res.get("loudness_lufs") or -10.0),
         "arrangement": arrangement or DEFAULT_ARRANGEMENT,
     }
 
