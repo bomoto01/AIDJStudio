@@ -279,4 +279,16 @@ def test_m6_assistant_context_and_expanded_actions():
     assert exp_chat.status_code == 200
     assert exp_chat.json()["interpretation"]["requires_confirmation"] is True
 
+    # Autonomous AI Compose (LMMS + MuseScore) without source track
+    comp_res = client.post(
+        "/api/remix/ai-compose",
+        headers=headers,
+        json={"project_id": project_id, "genre": "vinahouse", "bpm": 140.0, "musical_key": "Am", "target_duration_seconds": 8.0},
+    )
+    assert comp_res.status_code == 201
+    comp_d = comp_res.json()
+    assert comp_d["output_duration_seconds"] >= 7.5
+    assert comp_d["stream_url"]
+    assert comp_d["musicxml_url"]
+
     client.delete(f"/api/projects/{project_id}", headers=headers)

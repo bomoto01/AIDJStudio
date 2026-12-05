@@ -137,6 +137,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ project_id, source_track_id, preferred_genre }),
     }),
+  aiComposeRemix: (payload: Record<string, any>) =>
+    request<any>("/api/remix/ai-compose", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   listReferenceProfiles: () => request<{ items: any[] }>("/api/remix/reference-profiles"),
   learnReference: (project_id: string, track_id: string, profile_name: string) =>
     request<any>("/api/remix/learn-reference", {

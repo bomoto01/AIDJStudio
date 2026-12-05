@@ -993,6 +993,25 @@ export default function StudioWorkspacePage() {
                   >
                     1-Click AI Auto-Remix Bài Đang Chọn
                   </button>
+                  <button
+                    onClick={() =>
+                      runAction("AI đang tự sáng tác hợp âm & phối Remix (LMMS + MuseScore)...", async () => {
+                        const rv = await api.aiComposeRemix({
+                          project_id: projectId,
+                          source_track_id: activeTrackId || null,
+                          genre: remixGenre,
+                          bpm: remixBpm,
+                          musical_key: project?.target_key || "Am",
+                          target_duration_seconds: remixDur,
+                        });
+                        setSelectedRemixId(rv.id);
+                        await refetchRemixes();
+                      })
+                    }
+                    className="w-full rounded-lg border border-studio-cyan/50 bg-studio-cyan/10 px-4 py-2 text-xs font-semibold text-studio-cyan hover:bg-studio-cyan/20"
+                  >
+                    AI Tự Sáng Tác & Phối Remix (LMMS + MuseScore)
+                  </button>
                 </div>
 
                 <div className="rounded-xl border border-studio-violet/40 bg-studio-panel p-4 space-y-3">
@@ -1135,6 +1154,11 @@ export default function StudioWorkspacePage() {
                         <div className="font-semibold text-white">{r.name}</div>
                         <div className="font-mono text-[11px] text-slate-400">
                           {r.genre.toUpperCase()} • {r.bpm} BPM • {r.output_duration_seconds}s • {r.vocal_mode}
+                          {r.musicxml_url && (
+                            <a href={r.musicxml_url} target="_blank" rel="noreferrer" className="ml-2 text-studio-cyan hover:underline">
+                              • Tải Score (.musicxml)
+                            </a>
+                          )}
                         </div>
                       </div>
                       <button

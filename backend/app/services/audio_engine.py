@@ -13,6 +13,8 @@ import numpy as np
 from scipy import signal
 import soundfile as sf
 
+from app.services.music_theory import build_harmonic_progression, export_musicxml_score
+
 ALLOWED_FORMATS = {"mp3", "wav", "flac"}
 
 KEY_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -497,6 +499,17 @@ def generate_midi_and_audio(
     }
 
 
+def _synth_triple_osc_supersaw(t: np.ndarray, freq: float, detune_ratio: float = 0.006) -> tuple[np.ndarray, np.ndarray]:
+    """LMMS TripleOscillator-inspired stereo detuned supersaw + sub-octave."""
+    osc1 = 2.0 * (t * freq - np.floor(0.5 + t * freq))
+    osc2 = 2.0 * (t * (freq * (1.0 - detune_ratio)) - np.floor(0.5 + t * (freq * (1.0 - detune_ratio))))
+    osc3 = 2.0 * (t * (freq * (1.0 + detune_ratio)) - np.floor(0.5 + t * (freq * (1.0 + detune_ratio))))
+    sub = np.sin(2.0 * np.pi * (freq * 0.5) * t) * 0.35
+    left = 0.32 * (osc1 + 0.85 * osc2 + 0.5 * osc3) + sub
+    right = 0.32 * (osc1 + 0.5 * osc2 + 0.85 * osc3) + sub
+    return left, right
+
+
 def render_remix_audio(
     out_wav: Path,
     source_path: Path | None,
@@ -510,19 +523,26 @@ def render_remix_audio(
     melody_mode: str,
     sections: list[dict[str, Any]],
     vocal_stem_path: Path | None = None,
+    out_musicxml: Path | None = None,
+    title: str = "AI DJ STUDIO Remix",
 ) -> dict[str, Any]:
-    """Render a real multi-section DJ Remix WAV combining beat synthesis, arrangement & source audio."""
+    """Render a real multi-section DJ Remix WAV using LMMS-inspired DSP & MuseScore harmony."""
     sr = 44100
     n_samples = int(duration_seconds * sr)
     mix = np.zeros((n_samples, 2), dtype=np.float32)
+    synth_bus = np.zeros((n_samples, 2), dtype=np.float32)
 
     sec_per_beat = 60.0 / target_bpm
     preset = GENRE_PRESETS.get(genre, GENRE_PRESETS["vinahouse"])
-    root_midi, is_minor = _parse_key_root(musical_key)
-    scale_intervals = [0, 2, 3, 5, 7, 8, 10] if is_minor else [0, 2, 4, 5, 7, 9, 11]
+    total_beats = max(4, int(duration_seconds / sec_per_beat))
+    total_bars = max(1, (total_beats + 3) // 4)
+    harmony = build_harmonic_progression(musical_key, genre, bars=total_bars)
+    bar_chords = harmony["bar_chords"]
+    bass_roots = harmony["bass_roots"]
+    arp_notes = harmony["arp_notes"]
+    melody_notes = harmony["melody_notes"]
 
     # Build beat-by-beat energy curve from arrangement sections
-    total_beats = int(duration_seconds / sec_per_beat)
     section_map: list[tuple[int, int, str, float]] = []
     cur_bar = 1
     for sec in sections:
@@ -532,44 +552,70 @@ def render_remix_audio(
         section_map.append((start_b, end_b, str(sec.get("section_type", "Drop 1")), float(sec.get("energy", energy))))
         cur_bar += bars
 
-    def get_section_at_beat(beat_idx: int) -> tuple[str, float]:
+    def get_section_at_beat(beat_idx: int) -> tuple[str, float, bool]:
         for s_b, e_b, s_type, s_e in section_map:
             if s_b <= beat_idx < e_b:
-                return s_type, s_e
-        return "Drop 1", energy
+                return s_type, s_e, (beat_idx == s_b)
+        return "Drop 1", energy, False
 
     rng = np.random.default_rng(2026)
-    mel_notes = [0, 2, 4, 5, 4, 2, 3, 1]
 
     for b in range(total_beats):
-        s_type, sec_energy = get_section_at_beat(b)
+        s_type, sec_energy, is_sec_start = get_section_at_beat(b)
         start_idx = int(b * sec_per_beat * sr)
         if start_idx >= n_samples:
             break
+        bar_idx = min(total_bars - 1, b // 4)
+        is_drop_or_main = ("Drop" in s_type) or ("Main" in s_type)
 
-        # 1. Punchy 4-on-the-floor Kick (except Break)
+        # 0. Drop Impact Crash on section entry
+        if is_sec_start and is_drop_or_main:
+            imp_len = min(int(1.2 * sr), n_samples - start_idx)
+            it = np.linspace(0, imp_len / sr, imp_len, endpoint=False)
+            crash = rng.uniform(-1, 1, imp_len) * np.exp(-it * 3.8) * 0.25 * sec_energy
+            sub_drop = np.sin(2.0 * np.pi * np.cumsum(90.0 * np.exp(-it * 2.5) + 32.0) / sr) * np.exp(-it * 3.5) * 0.45
+            mix[start_idx : start_idx + imp_len, 0] += crash + sub_drop
+            mix[start_idx : start_idx + imp_len, 1] += crash + sub_drop
+
+        # 1. Punchy 4-on-the-floor Kick + Clap + Offbeat Hat (except Break)
         if "Break" not in s_type:
             k_len = min(int(0.28 * sec_per_beat * sr), n_samples - start_idx)
             kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
             freq_env = preset["kick_freq"] + 125.0 * np.exp(-kt * 42.0)
-            kick = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.5) * (0.75 * sec_energy + 0.15)
+            kick = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.5) * (0.78 * sec_energy + 0.14)
             mix[start_idx : start_idx + k_len, 0] += kick
             mix[start_idx : start_idx + k_len, 1] += kick
 
-        # 2. Off-beat Bassline in Drops & Intro
-        if "Drop" in s_type or "Intro" in s_type:
-            b_start = int((b + 0.5) * sec_per_beat * sr)
+            if b % 2 == 1 and is_drop_or_main:
+                c_len = min(int(0.14 * sr), n_samples - start_idx)
+                ct = np.linspace(0, c_len / sr, c_len, endpoint=False)
+                clap = rng.uniform(-1, 1, c_len) * (np.exp(-ct * 28.0) + 0.5 * np.exp(-np.maximum(0.0, ct - 0.014) * 34.0)) * 0.28 * sec_energy
+                mix[start_idx : start_idx + c_len, 0] += clap
+                mix[start_idx : start_idx + c_len, 1] += clap
+
+            hat_idx = int((b + 0.5) * sec_per_beat * sr)
+            if hat_idx < n_samples:
+                h_len = min(int(0.09 * sr), n_samples - hat_idx)
+                ht = np.linspace(0, h_len / sr, h_len, endpoint=False)
+                hat = rng.uniform(-1, 1, h_len) * np.exp(-ht * 42.0) * 0.16 * sec_energy
+                mix[hat_idx : hat_idx + h_len, 0] += hat
+                mix[hat_idx : hat_idx + h_len, 1] += hat
+
+        # 2. Off-beat Sub/Saw Bassline (harmonic root per bar)
+        if is_drop_or_main or "Intro" in s_type:
+            b_pos = b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b)
+            b_start = int(b_pos * sec_per_beat * sr)
             if b_start < n_samples:
                 b_len = min(int(0.42 * sec_per_beat * sr), n_samples - b_start)
                 bt = np.linspace(0, b_len / sr, b_len, endpoint=False)
-                b_note = root_midi - 24 + scale_intervals[(b // 8) % 4]
+                b_note = bass_roots[bar_idx]
                 b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
                 saw = 2.0 * (bt * b_freq - np.floor(0.5 + bt * b_freq))
-                bass = (0.7 * np.sin(2 * np.pi * b_freq * bt) + 0.3 * saw) * np.exp(-bt * 6.5) * 0.55 * sec_energy
+                bass = (0.72 * np.sin(2 * np.pi * b_freq * bt) + 0.28 * saw) * np.exp(-bt * 6.0) * 0.58 * sec_energy
                 mix[b_start : b_start + b_len, 0] += bass
                 mix[b_start : b_start + b_len, 1] += bass
 
-        # 3. Build-up snare roll
+        # 3. Build-up snare roll + White Noise Riser
         if "Build" in s_type:
             sub_steps = 2 if (b % 4 < 2) else 4
             for sub in range(sub_steps):
@@ -577,22 +623,56 @@ def render_remix_audio(
                 if s_idx < n_samples:
                     s_len = min(int(0.12 * sr), n_samples - s_idx)
                     st = np.linspace(0, s_len / sr, s_len, endpoint=False)
-                    snare = rng.uniform(-1, 1, s_len) * np.exp(-st * 24.0) * 0.32 * sec_energy
+                    snare = rng.uniform(-1, 1, s_len) * np.exp(-st * 24.0) * 0.30 * sec_energy
                     mix[s_idx : s_idx + s_len, 0] += snare
                     mix[s_idx : s_idx + s_len, 1] += snare
+            r_len = min(int(sec_per_beat * sr), n_samples - start_idx)
+            riser = rng.uniform(-1, 1, r_len) * np.linspace(0.03, 0.16, r_len) * sec_energy
+            synth_bus[start_idx : start_idx + r_len, 0] += riser
+            synth_bus[start_idx : start_idx + r_len, 1] += riser
 
-        # 4. Lead Melody in Drop / Break
-        if melody_mode != "original" and ("Drop" in s_type or "Break" in s_type):
-            l_len = min(int(0.48 * sec_per_beat * sr), n_samples - start_idx)
+        # 4. MuseScore Harmonic Pad Chords + 8th-Note Arpeggio (on bar start / every beat)
+        if b % 4 == 0:
+            pad_len = min(int(3.9 * sec_per_beat * sr), n_samples - start_idx)
+            pt = np.linspace(0, pad_len / sr, pad_len, endpoint=False)
+            pad_env = np.minimum(1.0, pt / 0.12) * np.exp(-pt * 0.65)
+            for c_note in bar_chords[bar_idx]:
+                c_freq = 440.0 * (2.0 ** ((c_note - 69) / 12.0))
+                p_l, p_r = _synth_triple_osc_supersaw(pt, c_freq, detune_ratio=0.004)
+                synth_bus[start_idx : start_idx + pad_len, 0] += p_l * pad_env * 0.10 * sec_energy
+                synth_bus[start_idx : start_idx + pad_len, 1] += p_r * pad_env * 0.10 * sec_energy
+
+        for step_half in (0, 1):
+            a_idx = int((b + step_half * 0.5) * sec_per_beat * sr)
+            if a_idx < n_samples and ("Break" in s_type or is_drop_or_main):
+                a_len = min(int(0.32 * sec_per_beat * sr), n_samples - a_idx)
+                at = np.linspace(0, a_len / sr, a_len, endpoint=False)
+                arp_i = (b * 2 + step_half) % len(arp_notes)
+                a_freq = 440.0 * (2.0 ** ((arp_notes[arp_i] - 69) / 12.0))
+                a_sig = np.sin(2.0 * np.pi * a_freq * at) * np.exp(-at * 9.0) * 0.14 * sec_energy
+                synth_bus[a_idx : a_idx + a_len, 0] += a_sig
+                synth_bus[a_idx : a_idx + a_len, 1] += a_sig
+
+        # 5. LMMS TripleOscillator Lead Melody in Drop / Break
+        if melody_mode != "original" and (is_drop_or_main or "Break" in s_type):
+            l_len = min(int(0.55 * sec_per_beat * sr), n_samples - start_idx)
             lt = np.linspace(0, l_len / sr, l_len, endpoint=False)
-            l_note = root_midi + scale_intervals[mel_notes[b % len(mel_notes)] % len(scale_intervals)]
+            l_note = melody_notes[b % len(melody_notes)]
             l_freq = 440.0 * (2.0 ** ((l_note - 69) / 12.0))
-            s1 = 2.0 * (lt * l_freq - np.floor(0.5 + lt * l_freq))
-            s2 = 2.0 * (lt * (l_freq * 1.005) - np.floor(0.5 + lt * (l_freq * 1.005)))
-            env = np.minimum(1.0, lt / 0.01) * np.exp(-lt * 4.0)
-            lead = 0.22 * (s1 + s2) * env * sec_energy
-            mix[start_idx : start_idx + l_len, 0] += lead * 0.95
-            mix[start_idx : start_idx + l_len, 1] += lead * 1.05
+            lead_l, lead_r = _synth_triple_osc_supersaw(lt, l_freq, detune_ratio=0.007)
+            env = np.minimum(1.0, lt / 0.012) * np.exp(-lt * 4.2)
+            synth_bus[start_idx : start_idx + l_len, 0] += lead_l * env * 0.24 * sec_energy
+            synth_bus[start_idx : start_idx + l_len, 1] += lead_r * env * 0.24 * sec_energy
+
+    # Apply LMMS-style Sidechain Pumping Envelope to synth_bus on every beat
+    samples_per_beat = max(1, int(sec_per_beat * sr))
+    beat_phase = (np.arange(n_samples) % samples_per_beat) / float(samples_per_beat)
+    sidechain_env = (1.0 - 0.52 * np.exp(-beat_phase * 7.5)).astype(np.float32)
+    mix[:, 0] += synth_bus[:, 0] * sidechain_env
+    mix[:, 1] += synth_bus[:, 1] * sidechain_env
+
+    if out_musicxml is not None:
+        export_musicxml_score(out_musicxml, title=title, bpm=target_bpm, musical_key=musical_key, melody_notes=melody_notes)
 
     # 5. Layer time-aligned Vocal Stem (preferred) or high-pass filtered source audio
     vocal_source_used = "instrumental"

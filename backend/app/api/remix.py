@@ -161,6 +161,7 @@ def _serialize_remix(rv: RemixVersion, storage: StorageService) -> dict:
         "output_duration_seconds": rv.output_duration_seconds,
         "waveform_peaks": rv.waveform_peaks or [],
         "stream_url": storage.get_signed_url(rv.output_storage_key) if rv.output_storage_key else None,
+        "musicxml_url": storage.get_signed_url(rv.config["musicxml_key"]) if isinstance(rv.config, dict) and rv.config.get("musicxml_key") else None,
         "sections": [
             {
                 "id": s.id,
@@ -243,10 +244,12 @@ def create_and_render_remix(
             if analysis:
                 source_bpm = analysis.bpm
 
-    sections_cfg = body.arrangement or DEFAULT_ARRANGEMENT
+    sections_cfg = body.arrangement or ARRANGEMENT_TEMPLATES.get(body.genre, DEFAULT_ARRANGEMENT)
     remix_id = str(uuid.uuid4())
     out_key = f"projects/{body.project_id}/remixes/{remix_id}.wav"
     out_path = storage.local_path_for(out_key)
+    xml_key = f"projects/{body.project_id}/remixes/{remix_id}.musicxml"
+    xml_path = storage.local_path_for(xml_key)
 
     render_meta = render_remix_audio(
         out_wav=out_path,
@@ -261,8 +264,12 @@ def create_and_render_remix(
         melody_mode=body.melody_mode,
         sections=sections_cfg,
         vocal_stem_path=vocal_stem_path,
+        out_musicxml=xml_path,
+        title=body.name,
     )
     storage.save_file(out_key, out_path, "audio/wav")
+    if xml_path.exists():
+        storage.save_file(xml_key, xml_path, "application/vnd.recordare.musicxml+xml")
 
     rv = RemixVersion(
         id=remix_id,
@@ -279,7 +286,12 @@ def create_and_render_remix(
         output_storage_key=out_key,
         output_duration_seconds=render_meta["duration_seconds"],
         waveform_peaks=render_meta["waveform_peaks"],
-        config={"arrangement": sections_cfg, "vocal_source_used": render_meta.get("vocal_source_used", "instrumental")},
+        config={
+            "arrangement": sections_cfg,
+            "vocal_source_used": render_meta.get("vocal_source_used", "instrumental"),
+            "musicxml_key": xml_key if xml_path.exists() else None,
+            "engine": "LMMS-DSP + MuseScore-Harmony",
+        },
     )
     db.add(rv)
     db.flush()
@@ -334,6 +346,40 @@ def create_and_render_remix(
     db.commit()
     db.refresh(rv)
     return _serialize_remix(rv, storage)
+
+
+@router.post("/ai-compose", status_code=201)
+def ai_autonomous_compose_remix(
+    body: dict,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Autonomous AI Remix Composer (LMMS DSP + MuseScore Harmony), works with or without a source track."""
+    project_id = str(body.get("project_id", ""))
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+
+    genre = str(body.get("genre") or project.genre or "vinahouse")
+    bpm = float(body.get("bpm") or project.target_bpm or 140.0)
+    musical_key = str(body.get("musical_key") or project.target_key or "Am")
+    source_track_id = body.get("source_track_id") or None
+    dur = float(body.get("target_duration_seconds") or 24.0)
+
+    req = RemixCreateRequest(
+        project_id=project_id,
+        source_track_id=source_track_id,
+        name=str(body.get("name") or f"AI Auto-Compose {genre.upper()} ({int(bpm)} BPM)"),
+        genre=genre,
+        bpm=max(60.0, min(200.0, bpm)),
+        musical_key=musical_key,
+        energy=0.92,
+        target_duration_seconds=max(8.0, min(120.0, dur)),
+        vocal_mode="keep_vocal" if source_track_id else "instrumental",
+        melody_mode="supersaw",
+        arrangement=ARRANGEMENT_TEMPLATES.get(genre, DEFAULT_ARRANGEMENT),
+    )
+    return create_and_render_remix(req, owner_email, db)
 
 
 @router.post("/auto-remix", status_code=201)
