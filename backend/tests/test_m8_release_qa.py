@@ -64,3 +64,52 @@ def test_m8_light_concurrency_reliability():
         statuses = list(pool.map(_hit, range(10)))
 
     assert all(code == 200 for code in statuses)
+
+
+def test_m8_cloud_stem_separation_persistence(monkeypatch):
+    import base64
+    import io
+    import numpy as np
+    import soundfile as sf
+    from app.services.cloud_ai import CloudStemAdapter
+
+    headers = _auth_headers()
+    proj = client.post(
+        "/api/projects",
+        headers=headers,
+        json={"name": "M8 Stem Persist", "genre": "vinahouse", "target_bpm": 140.0, "target_key": "Am"},
+    ).json()
+    pid = proj["id"]
+
+    buf = io.BytesIO()
+    sf.write(buf, np.zeros((4410, 2), dtype=np.float32), 44100, format="WAV", subtype="PCM_16")
+    wav_bytes = buf.getvalue()
+    up = client.post(
+        "/api/tracks/upload",
+        headers=headers,
+        data={"project_id": pid, "title": "Stem Source"},
+        files={"file": ("stem_src.wav", wav_bytes, "audio/wav")},
+    )
+    assert up.status_code == 201
+    tid = up.json()["id"]
+
+    b64_wav = base64.b64encode(wav_bytes).decode("ascii")
+
+    async def fake_separate(self, audio_path, track_id):
+        return {
+            "ok": True,
+            "status": "completed",
+            "data": {"stems": {"vocals": b64_wav, "drums": b64_wav, "bass": b64_wav, "other": b64_wav}},
+        }
+
+    monkeypatch.setattr(CloudStemAdapter, "is_configured", lambda self: True)
+    monkeypatch.setattr(CloudStemAdapter, "separate_stems", fake_separate)
+
+    res = client.post(f"/api/stems/separate/{tid}", headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "COMPLETED"
+    assert len(data["items"]) == 4
+    assert {it["stem_type"] for it in data["items"]} == {"vocals", "drums", "bass", "other"}
+
+    client.delete(f"/api/projects/{pid}", headers=headers)
