@@ -465,8 +465,7 @@ def generate_midi_and_audio(
                 sig = np.sin(2 * np.pi * 540.0 * t) * np.exp(-t * 24.0) * 0.35 * vel_gain
             elif role == "bass":
                 freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
-                saw = 2.0 * (t * freq - np.floor(0.5 + t * freq))
-                sig = (0.65 * np.sin(2 * np.pi * freq * t) + 0.35 * saw) * np.exp(-t * 6.0) * 0.6 * vel_gain
+                sig = _synth_punchy_bass(t, freq, sr, style="vinahouse_offbeat", drive=2.2, sub_level=0.85) * vel_gain
             else:
                 freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
                 saw1 = 2.0 * (t * freq - np.floor(0.5 + t * freq))
@@ -496,6 +495,141 @@ def generate_midi_and_audio(
         "quantize": quantize,
         "time_signature": time_signature,
         "events": midi_events[:128],
+    }
+
+
+def _synth_punchy_bass(
+    t: np.ndarray,
+    freq: float,
+    sr: int,
+    style: str = "vinahouse_offbeat",
+    drive: float = 2.2,
+    sub_level: float = 0.85,
+) -> np.ndarray:
+    """Synthesize tight, punchy, saturated club bass (808 Sub / Square Sub / Vinahouse / Rolling)."""
+    # 1. Sub sine core with pitch-drop punch transient in first ~25ms
+    pitch_boost = 2.2 if style == "808_sub" else 1.8
+    freq_env = freq + freq * pitch_boost * np.exp(-t * 55.0)
+    phase = 2.0 * np.pi * np.cumsum(freq_env) / sr
+    sub_sine = np.sin(phase) * sub_level
+
+    # 2. Harmonic grit layer (square for square_sub/808, sawtooth for vinahouse/rolling)
+    raw_saw = 2.0 * (t * freq - np.floor(0.5 + t * freq))
+    raw_sq = np.sign(np.sin(2.0 * np.pi * freq * t))
+    harm = (0.65 * raw_sq + 0.35 * raw_saw) if style in ("square_sub", "808_sub") else (0.7 * raw_saw + 0.3 * raw_sq)
+
+    # Low-pass filter harmonic layer so bass stays tight & clean without mud
+    cutoff = 380.0 if style == "808_sub" else 460.0
+    if len(harm) > 32:
+        sos = signal.butter(4, min(cutoff, sr * 0.45), btype="lowpass", fs=sr, output="sos")
+        harm = signal.sosfilt(sos, harm)
+
+    # 3. Amplitude envelope tailored per bass style
+    decay = 3.2 if style == "808_sub" else (6.5 if style == "vinahouse_offbeat" else 7.8)
+    env = np.minimum(1.0, t / 0.004) * np.exp(-t * decay)
+    raw_mix = (sub_sine + 0.48 * harm) * env
+
+    # 4. Soft-clip analog saturation for fat perceived loudness
+    d = max(1.0, min(4.5, float(drive)))
+    sat = np.tanh(d * raw_mix) / np.tanh(d)
+    return (sat * 0.88).astype(np.float32)
+
+
+def generate_punchy_bass_clip(
+    out_wav: Path,
+    out_mid: Path,
+    bpm: float = 140.0,
+    musical_key: str = "Am",
+    bars: int = 4,
+    bass_style: str = "vinahouse_offbeat",
+    drive: float = 2.4,
+    sub_level: float = 0.88,
+    seed: int = 2026,
+) -> dict[str, Any]:
+    """AI Punchy Bass Generator: creates real saturated heavy bass WAV + MIDI + clip positions."""
+    sr = 44100
+    sec_per_beat = 60.0 / bpm
+    total_beats = bars * 4
+    total_sec = total_beats * sec_per_beat
+    root_midi, is_minor = _parse_key_root(musical_key)
+    scale = [0, 2, 3, 5, 7, 8, 10] if is_minor else [0, 2, 4, 5, 7, 9, 11]
+    prog = [0, 5, 2, 6] if is_minor else [0, 4, 5, 3]  # i-VI-III-VII / I-V-vi-IV
+    rng = np.random.default_rng(seed)
+
+    events: list[dict[str, Any]] = []
+    for bar_i in range(bars):
+        deg = prog[bar_i % len(prog)]
+        base_note = root_midi - 24 + scale[deg]
+        if bass_style == "808_sub":
+            # Heavy trap/festival 808 hits with octave glide accents
+            hits = [(0.0, 1.4, base_note), (1.5, 0.9, base_note), (2.75, 0.95, base_note + (12 if bar_i % 2 else 0))]
+        elif bass_style == "square_sub":
+            hits = [(0.0, 0.9, base_note), (1.0, 0.9, base_note), (2.0, 0.9, base_note), (3.0, 0.9, base_note + 7 if bar_i % 2 else base_note)]
+        elif bass_style == "rolling_bass":
+            hits = [(b + off, 0.22, base_note) for b in range(4) for off in (0.25, 0.5, 0.75)]
+        else:  # vinahouse_offbeat
+            hits = [(b + 0.5, 0.44, base_note + (12 if (bar_i % 2 == 1 and b == 3) else 0)) for b in range(4)]
+
+        for beat_off, dur_b, note_num in hits:
+            vel = int(min(127, max(95, 118 + rng.integers(-6, 7))))
+            events.append({"beat": round(bar_i * 4 + beat_off, 3), "note": int(note_num), "vel": vel, "dur": dur_b, "role": "bass"})
+
+    # Save real MIDI
+    mid = mido.MidiFile(ticks_per_beat=480)
+    track = mido.MidiTrack()
+    mid.tracks.append(track)
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(bpm), time=0))
+    raw_msgs: list[tuple[int, mido.Message]] = []
+    for ev in events:
+        on_tick = int(ev["beat"] * 480)
+        off_tick = int((ev["beat"] + ev["dur"]) * 480)
+        raw_msgs.append((on_tick, mido.Message("note_on", note=ev["note"], velocity=ev["vel"], channel=0)))
+        raw_msgs.append((off_tick, mido.Message("note_off", note=ev["note"], velocity=0, channel=0)))
+    raw_msgs.sort(key=lambda x: x[0])
+    prev = 0
+    for tick, msg in raw_msgs:
+        track.append(msg.copy(time=max(0, tick - prev)))
+        prev = tick
+    out_mid.parent.mkdir(parents=True, exist_ok=True)
+    mid.save(str(out_mid))
+
+    # Render real punchy heavy bass WAV
+    n_samples = int(total_sec * sr)
+    buf = np.zeros((n_samples, 2), dtype=np.float32)
+    for ev in events:
+        s_idx = int(ev["beat"] * sec_per_beat * sr)
+        if s_idx >= n_samples:
+            continue
+        length = min(int(ev["dur"] * sec_per_beat * sr), n_samples - s_idx)
+        if length <= 0:
+            continue
+        t = np.linspace(0, length / sr, length, endpoint=False)
+        freq = 440.0 * (2.0 ** ((ev["note"] - 69) / 12.0))
+        sig = _synth_punchy_bass(t, freq, sr, style=bass_style, drive=drive, sub_level=sub_level) * (ev["vel"] / 120.0)
+        buf[s_idx : s_idx + length, 0] += sig
+        buf[s_idx : s_idx + length, 1] += sig
+
+    # Sidechain pump envelope on every beat so bass hugs the kick tightly
+    samples_per_beat = max(1, int(sec_per_beat * sr))
+    beat_phase = (np.arange(n_samples) % samples_per_beat) / float(samples_per_beat)
+    sidechain = (1.0 - 0.45 * np.exp(-beat_phase * 8.5)).astype(np.float32)
+    buf[:, 0] *= sidechain
+    buf[:, 1] *= sidechain
+
+    peak = float(np.max(np.abs(buf)))
+    if peak > 0.96:
+        buf = buf / peak * 0.92
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out_wav), buf, sr, subtype="PCM_16")
+    return {
+        "midi_notes": len(events),
+        "duration_seconds": round(total_sec, 3),
+        "audio_size_bytes": out_wav.stat().st_size,
+        "midi_size_bytes": out_mid.stat().st_size,
+        "bass_style": bass_style,
+        "drive": drive,
+        "sub_level": sub_level,
+        "events": events[:128],
     }
 
 

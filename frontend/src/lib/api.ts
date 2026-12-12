@@ -125,6 +125,8 @@ export const api = {
   listGenerated: (projectId: string) => request<{ items: any[] }>(`/api/generator/project/${projectId}`),
   generateMusic: (payload: Record<string, any>) =>
     request<any>("/api/generator/generate", { method: "POST", body: JSON.stringify(payload) }),
+  generatePunchyBass: (payload: Record<string, any>) =>
+    request<any>("/api/generator/punchy-bass", { method: "POST", body: JSON.stringify(payload) }),
 
   listRemixes: (projectId: string) => request<{ items: any[] }>(`/api/remix/project/${projectId}`),
   getArrangementTemplates: () => request<{ templates: Record<string, any[]> }>("/api/remix/arrangement-templates"),

@@ -35,6 +35,10 @@ const MultiTrackEditor = dynamic(
   () => import("@/components/MultiTrackEditor").then((m) => m.MultiTrackEditor),
   { ssr: false, loading: () => <div className="h-64 animate-pulse rounded-xl bg-studio-panel" /> }
 );
+const PlaylistArrangementView = dynamic(
+  () => import("@/components/PlaylistArrangementView").then((m) => m.PlaylistArrangementView),
+  { ssr: false, loading: () => <div className="h-96 animate-pulse rounded-xl bg-studio-panel" /> }
+);
 const WaveformView = dynamic(
   () => import("@/components/WaveformView").then((m) => m.WaveformView),
   { ssr: false, loading: () => <div className="h-28 animate-pulse rounded-lg bg-studio-panel" /> }
@@ -49,6 +53,7 @@ const STUDIO_TABS = [
   { id: "library", label: "Thư Viện Beat", icon: Library },
   { id: "generator", label: "Tạo Nhạc AI", icon: Music2 },
   { id: "remix", label: "AI Remix Producer", icon: Sparkles },
+  { id: "playlist", label: "Playlist & AI Bass", icon: Layers },
   { id: "editor", label: "Multi-track Editor", icon: AudioWaveform },
   { id: "mixer", label: "DJ Mixer 2 Deck", icon: Disc3 },
   { id: "mastering", label: "Mixing & Mastering", icon: Sliders },
@@ -1183,6 +1188,19 @@ export default function StudioWorkspacePage() {
                 ))}
               </div>
             </div>
+          )}
+
+          {activeTab === "playlist" && (
+            <PlaylistArrangementView
+              projectId={projectId}
+              bpm={project?.target_bpm || 140}
+              musicalKey={project?.target_key || "Am"}
+              libraryItems={libraryData?.items || []}
+              generatedItems={generatedData?.items || []}
+              onBassGenerated={() => {
+                refetchGenerated();
+              }}
+            />
           )}
 
           {activeTab === "editor" && (

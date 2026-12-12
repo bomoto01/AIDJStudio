@@ -4,13 +4,14 @@ from typing import Annotated
 import uuid
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_owner
 from app.models.entities import SampleAsset
 from app.schemas.schemas import GenerateMusicRequest
-from app.services.audio_engine import generate_midi_and_audio
+from app.services.audio_engine import generate_midi_and_audio, generate_punchy_bass_clip
 from app.services.storage import StorageService
 
 router = APIRouter(prefix="/api/generator", tags=["AI Music Generator"])
@@ -132,5 +133,84 @@ def generate_music(
         "quantize": res["quantize"],
         "time_signature": res["time_signature"],
         "stream_url": storage.get_signed_url(primary_key),
+        "midi_url": storage.get_signed_url(mid_key),
+    }
+
+
+class PunchyBassRequest(BaseModel):
+    project_id: str
+    name: str = "AI Heavy Bass"
+    bpm: float = Field(default=140.0, ge=60.0, le=200.0)
+    musical_key: str = "Am"
+    bars: int = Field(default=4, ge=1, le=16)
+    bass_style: str = "vinahouse_offbeat"  # vinahouse_offbeat | 808_sub | square_sub | rolling_bass
+    drive: float = Field(default=2.4, ge=1.0, le=4.5)
+    sub_level: float = Field(default=0.88, ge=0.2, le=1.0)
+    seed: int = Field(default=2026, ge=0, le=2147483647)
+
+
+@router.post("/punchy-bass", status_code=201)
+def generate_punchy_bass(
+    body: PunchyBassRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Generate tight, punchy, saturated heavy bass WAV + MIDI (808 Sub / Square Sub / Vinahouse / Rolling)."""
+    storage = StorageService()
+    asset_id = str(uuid.uuid4())
+    wav_key = f"projects/{body.project_id}/generated/{asset_id}.wav"
+    mid_key = f"projects/{body.project_id}/generated/{asset_id}.mid"
+    wav_path = storage.local_path_for(wav_key)
+    mid_path = storage.local_path_for(mid_key)
+
+    res = generate_punchy_bass_clip(
+        out_wav=wav_path,
+        out_mid=mid_path,
+        bpm=body.bpm,
+        musical_key=body.musical_key,
+        bars=body.bars,
+        bass_style=body.bass_style,
+        drive=body.drive,
+        sub_level=body.sub_level,
+        seed=body.seed,
+    )
+    storage.save_file(wav_key, wav_path, "audio/wav")
+    storage.save_file(mid_key, mid_path, "audio/midi")
+
+    asset = SampleAsset(
+        id=asset_id,
+        project_id=body.project_id,
+        name=body.name or f"Heavy Bass ({body.bass_style})",
+        asset_type="heavy_bass",
+        genre=body.bass_style,
+        bpm=body.bpm,
+        musical_key=body.musical_key,
+        storage_key=wav_key,
+        midi_data={
+            "events": res["events"],
+            "midi_key": mid_key,
+            "duration_seconds": res["duration_seconds"],
+            "bass_style": body.bass_style,
+            "drive": body.drive,
+            "sub_level": body.sub_level,
+        },
+        file_size_bytes=res["audio_size_bytes"],
+    )
+    db.add(asset)
+    db.commit()
+    db.refresh(asset)
+
+    return {
+        "id": asset.id,
+        "name": asset.name,
+        "asset_type": asset.asset_type,
+        "bass_style": body.bass_style,
+        "bpm": asset.bpm,
+        "musical_key": asset.musical_key,
+        "duration_seconds": res["duration_seconds"],
+        "midi_notes": res["midi_notes"],
+        "drive": body.drive,
+        "sub_level": body.sub_level,
+        "stream_url": storage.get_signed_url(wav_key),
         "midi_url": storage.get_signed_url(mid_key),
     }

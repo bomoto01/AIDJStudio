@@ -291,4 +291,24 @@ def test_m6_assistant_context_and_expanded_actions():
     assert comp_d["stream_url"]
     assert comp_d["musicxml_url"]
 
+    # AI Punchy Heavy Bass endpoint (808 / Vinahouse / Square Sub)
+    bass_res = client.post(
+        "/api/generator/punchy-bass",
+        headers=headers,
+        json={
+            "project_id": project_id,
+            "name": "M6 Punchy 808",
+            "bpm": 140.0,
+            "musical_key": "Am",
+            "bars": 2,
+            "bass_style": "808_sub",
+            "drive": 2.8,
+            "sub_level": 0.9,
+        },
+    )
+    assert bass_res.status_code == 201
+    bd = bass_res.json()
+    assert bd["stream_url"] and bd["midi_url"]
+    assert bd["bass_style"] == "808_sub"
+
     client.delete(f"/api/projects/{project_id}", headers=headers)
