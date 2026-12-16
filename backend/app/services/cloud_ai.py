@@ -57,16 +57,34 @@ class CloudStemAdapter:
             headers = {}
             if self.settings.cloud_gpu_worker_token:
                 headers["Authorization"] = f"Bearer {self.settings.cloud_gpu_worker_token}"
-            async with httpx.AsyncClient(timeout=self.settings.job_timeout_seconds) as client:
-                with audio_path.open("rb") as fh:
-                    resp = await client.post(
-                        f"{self.settings.cloud_gpu_worker_url.rstrip('/')}/separate",
-                        headers=headers,
-                        files={"file": (audio_path.name, fh, "application/octet-stream")},
-                        data={"track_id": track_id, "model": "htdemucs"},
-                    )
-                resp.raise_for_status()
-                return {"ok": True, "status": "completed", "data": resp.json()}
+            try:
+                async with httpx.AsyncClient(timeout=self.settings.job_timeout_seconds) as client:
+                    with audio_path.open("rb") as fh:
+                        resp = await client.post(
+                            f"{self.settings.cloud_gpu_worker_url.rstrip('/')}/separate",
+                            headers=headers,
+                            files={"file": (audio_path.name, fh, "application/octet-stream")},
+                            data={"track_id": track_id, "model": "htdemucs"},
+                        )
+                    resp.raise_for_status()
+                    return {"ok": True, "status": "completed", "data": resp.json()}
+            except httpx.TimeoutException:
+                return {
+                    "ok": False,
+                    "status": "timeout",
+                    "message": "Cloud Stem Worker quá thời gian chờ. Nếu dùng Colab, hãy thử lại lần 2 sau khi model đã tải xong.",
+                    "stems": [],
+                }
+            except httpx.HTTPStatusError as exc:
+                code = exc.response.status_code
+                msg = (
+                    "Cloudflare Tunnel hết thời gian chờ 100s (524) khi tách bài dài hoặc tải model lần đầu. Hãy thử bấm tách lại lần nữa (model đã cache sẵn sẽ nhanh hơn)."
+                    if code == 524
+                    else f"Cloud Stem Worker trả lỗi HTTP {code}."
+                )
+                return {"ok": False, "status": "error", "message": msg, "stems": []}
+            except httpx.HTTPError as exc:
+                return {"ok": False, "status": "unavailable", "message": f"Không kết nối được Cloud Stem Worker: {exc}", "stems": []}
 
         return {
             "ok": False,
