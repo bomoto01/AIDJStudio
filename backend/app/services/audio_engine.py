@@ -634,6 +634,58 @@ def generate_punchy_bass_clip(
     }
 
 
+def _apply_tempo_delay_reverb(bus: np.ndarray, sr: int, sec_per_beat: float) -> np.ndarray:
+    """Add tempo-synced stereo ping-pong delay (3/4 & 1/2 beat) + warm multi-tap room reverb."""
+    n = len(bus)
+    out = bus.copy()
+    d_left = int(0.75 * sec_per_beat * sr)
+    d_right = int(0.5 * sec_per_beat * sr)
+    if 0 < d_left < n:
+        out[d_left:, 0] += bus[: n - d_left, 1] * 0.24
+    if 0 < d_right < n:
+        out[d_right:, 1] += bus[: n - d_right, 0] * 0.26
+    for tap_ms, gain in ((23, 0.14), (41, 0.11), (67, 0.08), (97, 0.05)):
+        tap = int(tap_ms * sr / 1000)
+        if 0 < tap < n:
+            out[tap:, 0] += bus[: n - tap, 0] * gain
+            out[tap:, 1] += bus[: n - tap, 1] * gain
+    return out
+
+
+def _apply_vocal_chop_stutter(vocal_sig: np.ndarray, sr: int, sec_per_beat: float) -> np.ndarray:
+    """Create rhythmic 1/8 & 1/16 beat vocal chop stutters ('giật giật') from energetic slices."""
+    n = len(vocal_sig)
+    out = vocal_sig.copy()
+    slice_len = max(1, int(0.25 * sec_per_beat * sr))
+    step_len = max(1, int(sec_per_beat * sr))
+    # Find loudest 1/16th slice as signature chop motif
+    best_idx = 0
+    best_rms = 0.0
+    for idx in range(0, max(1, n - slice_len), slice_len):
+        r = float(np.sqrt(np.mean(np.square(vocal_sig[idx : idx + slice_len]))))
+        if r > best_rms:
+            best_rms = r
+            best_idx = idx
+    if best_rms <= 1e-4:
+        return out
+
+    chop = vocal_sig[best_idx : best_idx + slice_len].copy()
+    fade = min(len(chop) // 6, int(0.008 * sr))
+    if fade > 0:
+        chop[:fade] *= np.linspace(0.0, 1.0, fade)
+        chop[-fade:] *= np.linspace(1.0, 0.0, fade)
+
+    # Overlay rhythmic stutter chops on beat 4 of every 2 bars
+    for b_idx in range(3, n // step_len, 4):
+        pos = b_idx * step_len
+        for rep in range(3):
+            p = pos + rep * slice_len
+            end = min(n, p + len(chop))
+            if p < n and end > p:
+                out[p:end] = out[p:end] * 0.35 + chop[: end - p] * 0.85
+    return out
+
+
 def _synth_triple_osc_supersaw(t: np.ndarray, freq: float, detune_ratio: float = 0.006) -> tuple[np.ndarray, np.ndarray]:
     """LMMS TripleOscillator-inspired stereo detuned supersaw + sub-octave."""
     osc1 = 2.0 * (t * freq - np.floor(0.5 + t * freq))
@@ -801,10 +853,11 @@ def render_remix_audio(
             synth_bus[start_idx : start_idx + l_len, 0] += lead_l * env * 0.24 * sec_energy
             synth_bus[start_idx : start_idx + l_len, 1] += lead_r * env * 0.24 * sec_energy
 
-    # Apply LMMS-style Sidechain Pumping Envelope to synth_bus on every beat
+    # Apply LMMS-style Sidechain Pumping Envelope + Tempo Delay/Reverb to synth_bus
+    synth_bus = _apply_tempo_delay_reverb(synth_bus, sr, sec_per_beat)
     samples_per_beat = max(1, int(sec_per_beat * sr))
     beat_phase = (np.arange(n_samples) % samples_per_beat) / float(samples_per_beat)
-    sidechain_env = (1.0 - 0.52 * np.exp(-beat_phase * 7.5)).astype(np.float32)
+    sidechain_env = (1.0 - 0.56 * np.exp(-beat_phase * 7.5)).astype(np.float32)
     mix[:, 0] += synth_bus[:, 0] * sidechain_env
     mix[:, 1] += synth_bus[:, 1] * sidechain_env
 
@@ -849,11 +902,25 @@ def render_remix_audio(
                 gain = 0.42 if vocal_mode == "keep_vocal" else 0.30
             else:
                 gain = 0.62 if vocal_mode == "keep_vocal" else 0.48
-            # Subtle sidechain ducking on vocal bus so the club kick/bass punch through cleanly
-            v_duck = (1.0 - 0.32 * np.exp(-beat_phase[:copy_len] * 8.5)).astype(np.float32)
+            # Subtle sidechain ducking + rhythmic vocal chop if chop_vocal mode selected
+            if vocal_mode == "chop_vocal":
+                vocal_sig = _apply_vocal_chop_stutter(vocal_sig, sr, sec_per_beat)
+            v_duck = (1.0 - 0.36 * np.exp(-beat_phase[:copy_len] * 8.5)).astype(np.float32)
             vocal_sig = vocal_sig * v_duck
             mix[:copy_len, 0] += vocal_sig * gain
             mix[:copy_len, 1] += vocal_sig * gain
+
+    # Club Bus Processing: Mono Sub (<110Hz) + Soft Bus Glue Saturation
+    if len(mix) > 64:
+        sos_lp = signal.butter(2, 110.0, btype="lowpass", fs=sr, output="sos")
+        sos_hp = signal.butter(2, 110.0, btype="highpass", fs=sr, output="sos")
+        mono_mid = 0.5 * (mix[:, 0] + mix[:, 1])
+        sub_mono = signal.sosfilt(sos_lp, mono_mid)
+        hi_l = signal.sosfilt(sos_hp, mix[:, 0])
+        hi_r = signal.sosfilt(sos_hp, mix[:, 1])
+        mix[:, 0] = sub_mono + hi_l
+        mix[:, 1] = sub_mono + hi_r
+        mix = np.tanh(1.15 * mix) / np.tanh(1.15)
 
     peak = float(np.max(np.abs(mix)))
     if peak > 0.95:
