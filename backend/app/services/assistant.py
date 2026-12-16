@@ -30,6 +30,9 @@ ALLOWED_ACTIONS = {
 }
 
 GENRE_ALIASES = {
+    "đập đập": "vinahouse_dap",
+    "dap dap": "vinahouse_dap",
+    "vinahouse đập": "vinahouse_dap",
     "vinahouse": "vinahouse",
     "việt remix": "viet_remix",
     "viet remix": "viet_remix",

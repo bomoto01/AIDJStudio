@@ -30,6 +30,7 @@ NOTE_TO_MIDI = {
 
 GENRE_PRESETS: dict[str, dict[str, Any]] = {
     "vinahouse": {"bpm": 140.0, "kick_freq": 54.0, "bass_pattern": "offbeat", "lead_wave": "saw", "sidechain": 0.65},
+    "vinahouse_dap": {"bpm": 140.0, "kick_freq": 49.0, "bass_pattern": "offbeat", "lead_wave": "supersaw", "sidechain": 0.78},
     "viet_remix": {"bpm": 134.0, "kick_freq": 56.0, "bass_pattern": "offbeat", "lead_wave": "pluck", "sidechain": 0.55},
     "edm": {"bpm": 128.0, "kick_freq": 52.0, "bass_pattern": "driving", "lead_wave": "supersaw", "sidechain": 0.7},
     "house": {"bpm": 124.0, "kick_freq": 55.0, "bass_pattern": "groove", "lead_wave": "chord", "sidechain": 0.45},
@@ -711,12 +712,14 @@ def render_remix_audio(
             mix[start_idx : start_idx + imp_len, 0] += crash + sub_drop
             mix[start_idx : start_idx + imp_len, 1] += crash + sub_drop
 
-        # 1. Punchy 4-on-the-floor Kick + Clap + Offbeat Hat (except Break)
+        # 1. Punchy Club 4-on-the-floor Kick (transient click + sub punch + tanh drive)
         if "Break" not in s_type:
             k_len = min(int(0.28 * sec_per_beat * sr), n_samples - start_idx)
             kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
-            freq_env = preset["kick_freq"] + 125.0 * np.exp(-kt * 42.0)
-            kick = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.5) * (0.78 * sec_energy + 0.14)
+            freq_env = preset["kick_freq"] + 135.0 * np.exp(-kt * 45.0)
+            click = np.sin(2.0 * np.pi * 2600.0 * kt) * np.exp(-kt * 260.0) * 0.25
+            body = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 9.5)
+            kick = np.tanh(1.75 * (body + click)) * (0.82 * sec_energy + 0.14)
             mix[start_idx : start_idx + k_len, 0] += kick
             mix[start_idx : start_idx + k_len, 1] += kick
 
@@ -735,7 +738,7 @@ def render_remix_audio(
                 mix[hat_idx : hat_idx + h_len, 0] += hat
                 mix[hat_idx : hat_idx + h_len, 1] += hat
 
-        # 2. Off-beat Sub/Saw Bassline (harmonic root per bar)
+        # 2. Off-beat Punchy Saturated Bassline (harmonic root per bar)
         if is_drop_or_main or "Intro" in s_type:
             b_pos = b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b)
             b_start = int(b_pos * sec_per_beat * sr)
@@ -744,8 +747,8 @@ def render_remix_audio(
                 bt = np.linspace(0, b_len / sr, b_len, endpoint=False)
                 b_note = bass_roots[bar_idx]
                 b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
-                saw = 2.0 * (bt * b_freq - np.floor(0.5 + bt * b_freq))
-                bass = (0.72 * np.sin(2 * np.pi * b_freq * bt) + 0.28 * saw) * np.exp(-bt * 6.0) * 0.58 * sec_energy
+                b_drive = 2.8 if genre == "vinahouse_dap" else 2.2
+                bass = _synth_punchy_bass(bt, b_freq, sr, style="vinahouse_offbeat", drive=b_drive, sub_level=0.9) * (0.72 * sec_energy)
                 mix[b_start : b_start + b_len, 0] += bass
                 mix[b_start : b_start + b_len, 1] += bass
 
@@ -822,7 +825,17 @@ def render_remix_audio(
             vocal_source_used = "source_highpass_fallback"
 
     if active_vocal_file is not None:
-        y_src, _ = librosa.load(str(active_vocal_file), sr=sr, mono=True, duration=duration_seconds)
+        y_src, _ = librosa.load(str(active_vocal_file), sr=sr, mono=True, duration=duration_seconds + 4.0)
+        # Beat-grid alignment: snap the source track's first beat to Beat 0 so Kick/Bass lock in phase
+        if len(y_src) > sr * 2 and float(np.max(np.abs(y_src))) > 1e-4:
+            try:
+                _tempo, b_frames = librosa.beat.beat_track(y=y_src[: min(len(y_src), sr * 12)], sr=sr)
+                if len(b_frames) > 0:
+                    first_beat_idx = int(librosa.frames_to_samples(b_frames[0]))
+                    if 0 < first_beat_idx < min(len(y_src) - sr, sr * 4):
+                        y_src = y_src[first_beat_idx:]
+            except Exception:
+                pass
         if source_bpm and source_bpm > 0 and abs(source_bpm - target_bpm) > 1.0:
             rate = max(0.6, min(1.5, target_bpm / source_bpm))
             y_src = librosa.effects.time_stretch(y_src, rate=rate)
@@ -836,6 +849,9 @@ def render_remix_audio(
                 gain = 0.42 if vocal_mode == "keep_vocal" else 0.30
             else:
                 gain = 0.62 if vocal_mode == "keep_vocal" else 0.48
+            # Subtle sidechain ducking on vocal bus so the club kick/bass punch through cleanly
+            v_duck = (1.0 - 0.32 * np.exp(-beat_phase[:copy_len] * 8.5)).astype(np.float32)
+            vocal_sig = vocal_sig * v_duck
             mix[:copy_len, 0] += vocal_sig * gain
             mix[:copy_len, 1] += vocal_sig * gain
 

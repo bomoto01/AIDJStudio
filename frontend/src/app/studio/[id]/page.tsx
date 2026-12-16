@@ -798,6 +798,7 @@ export default function StudioWorkspacePage() {
                   >
                     <option value="">Tất cả thể loại</option>
                     <option value="vinahouse">Vinahouse</option>
+                    <option value="vinahouse_dap">Vinahouse Đập Đập (Club Thump)</option>
                     <option value="viet_remix">Việt Remix</option>
                     <option value="edm">EDM</option>
                     <option value="house">House</option>
@@ -893,6 +894,7 @@ export default function StudioWorkspacePage() {
                   </select>
                   <select value={genGenre} onChange={(e) => setGenGenre(e.target.value)} className="rounded border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white">
                     <option value="vinahouse">Vinahouse</option>
+                    <option value="vinahouse_dap">Vinahouse Đập Đập (Club Thump)</option>
                     <option value="viet_remix">Việt Remix</option>
                     <option value="edm">EDM</option>
                     <option value="house">House</option>

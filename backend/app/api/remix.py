@@ -49,6 +49,14 @@ ARRANGEMENT_TEMPLATES = {
         {"section_type": "Main", "bars": 16, "energy": 1.00},
         {"section_type": "Outro", "bars": 8, "energy": 0.50},
     ],
+    "vinahouse_dap": [
+        {"section_type": "Intro", "bars": 8, "energy": 0.55},
+        {"section_type": "Build-up", "bars": 8, "energy": 0.82},
+        {"section_type": "Drop 1", "bars": 16, "energy": 1.00},
+        {"section_type": "Breakdown", "bars": 8, "energy": 0.45},
+        {"section_type": "Drop 2", "bars": 16, "energy": 1.00},
+        {"section_type": "Outro", "bars": 8, "energy": 0.50},
+    ],
     "viet_remix": [
         {"section_type": "Intro", "bars": 8, "energy": 0.45},
         {"section_type": "Breakdown", "bars": 8, "energy": 0.55},
