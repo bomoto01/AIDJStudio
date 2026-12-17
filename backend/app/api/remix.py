@@ -234,7 +234,7 @@ def create_and_render_remix(
             source_path = storage.ensure_local_copy(src.storage_key)
             vocal_stem = (
                 db.query(Stem)
-                .filter(Stem.track_id == src.id, Stem.stem_type == "vocal", Stem.status == "completed")
+                .filter(Stem.track_id == src.id, Stem.stem_type.in_(["vocal", "vocals"]), Stem.status == "completed")
                 .order_by(Stem.created_at.desc())
                 .first()
             )
