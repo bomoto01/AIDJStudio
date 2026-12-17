@@ -3,7 +3,10 @@
 import base64
 from typing import Annotated
 
+import librosa
+import soundfile as sf
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -53,11 +56,13 @@ async def separate_track_stems(
     track_id: str,
     owner_email: Annotated[str, Depends(require_owner)],
     db: Annotated[Session, Depends(get_db)],
+    model: str = "htdemucs",
 ):
     track = db.query(SourceTrack).filter(SourceTrack.id == track_id).first()
     if not track:
         raise HTTPException(status_code=404, detail="Không tìm thấy track.")
 
+    safe_model = model if model in {"htdemucs", "htdemucs_6s"} else "htdemucs"
     adapter = CloudStemAdapter()
     if not adapter.is_configured():
         return {
@@ -68,7 +73,11 @@ async def separate_track_stems(
 
     storage = StorageService()
     local_file = storage.ensure_local_copy(track.storage_key)
-    result = await adapter.separate_stems(local_file, track_id)
+    result = (
+        await adapter.separate_stems(local_file, track_id)
+        if safe_model == "htdemucs"
+        else await adapter.separate_stems(local_file, track_id, model=safe_model)
+    )
     if not result.get("ok"):
         return {
             "status": "PENDING_CONFIGURATION",
@@ -81,7 +90,7 @@ async def separate_track_stems(
     db.query(Stem).filter(Stem.track_id == track_id).delete()
     saved_items = []
     for stem_type, b64_data in stems_map.items():
-        if stem_type not in {"vocals", "drums", "bass", "other"} or not isinstance(b64_data, str):
+        if stem_type not in {"vocals", "drums", "bass", "guitar", "piano", "other"} or not isinstance(b64_data, str):
             continue
         raw_bytes = base64.b64decode(b64_data)
         s_key = f"projects/{track.project_id}/stems/{track_id}/{stem_type}.wav"
@@ -114,4 +123,56 @@ async def separate_track_stems(
         })
 
     db.commit()
-    return {"status": "COMPLETED", "adapter": adapter.status_report(), "items": saved_items}
+    return {"status": "COMPLETED", "model": safe_model, "adapter": adapter.status_report(), "items": saved_items}
+
+
+class StemTransformRequest(BaseModel):
+    semitones: float = Field(default=0.0, ge=-12.0, le=12.0)
+    tempo_rate: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+@router.post("/{stem_id}/transform")
+def transform_stem_pitch_tempo(
+    stem_id: str,
+    body: StemTransformRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """StemDeck-style pitch (semitones) & tempo shifting for any separated stem."""
+    stem = db.query(Stem).filter(Stem.id == stem_id).first()
+    if not stem:
+        raise HTTPException(status_code=404, detail="Không tìm thấy stem.")
+
+    storage = StorageService()
+    local_in = storage.ensure_local_copy(stem.storage_key)
+    y, sr = librosa.load(str(local_in), sr=44100, mono=False)
+
+    def _process_channel(ch):
+        out = ch
+        if abs(body.tempo_rate - 1.0) > 0.01:
+            out = librosa.effects.time_stretch(out, rate=body.tempo_rate)
+        if abs(body.semitones) > 0.05:
+            out = librosa.effects.pitch_shift(out, sr=sr, n_steps=body.semitones)
+        return out
+
+    if y.ndim == 2:
+        y_out = sf.np.stack([_process_channel(y[0]), _process_channel(y[1])], axis=1) if hasattr(sf, "np") else None
+        if y_out is None:
+            import numpy as np
+            y_out = np.stack([_process_channel(y[0]), _process_channel(y[1])], axis=1)
+    else:
+        y_out = _process_channel(y)
+
+    suffix = f"p{body.semitones:+.1f}_t{body.tempo_rate:.2f}".replace("+", "plus").replace("-", "minus")
+    out_key = f"{stem.storage_key.rsplit('.', 1)[0]}_{suffix}.wav"
+    out_path = storage.local_path_for(out_key)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out_path), y_out, sr, subtype="PCM_16")
+    storage.save_file(out_key, out_path, "audio/wav")
+
+    return {
+        "stem_id": stem_id,
+        "semitones": body.semitones,
+        "tempo_rate": body.tempo_rate,
+        "stream_url": storage.get_signed_url(out_key),
+    }

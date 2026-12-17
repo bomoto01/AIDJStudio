@@ -32,8 +32,10 @@ image = (
         "torchaudio",
         "soundfile",
     )
-    # Bake htdemucs weights into the image so cold starts take only a few seconds
-    .run_commands("python -c \"import demucs.pretrained; demucs.pretrained.get_model('htdemucs')\"")
+    # Bake htdemucs & htdemucs_6s (6-stem: vocals, drums, bass, guitar, piano, other) weights
+    .run_commands(
+        "python -c \"import demucs.pretrained; demucs.pretrained.get_model('htdemucs'); demucs.pretrained.get_model('htdemucs_6s')\""
+    )
 )
 
 
@@ -71,7 +73,7 @@ def fastapi_app():
             if not authorization or authorization != f"Bearer {expected_token}":
                 raise HTTPException(status_code=401, detail="Unauthorized worker token")
 
-        safe_model = model if model in {"htdemucs", "htdemucs_ft"} else "htdemucs"
+        safe_model = model if model in {"htdemucs", "htdemucs_ft", "htdemucs_6s"} else "htdemucs"
         workdir = Path(tempfile.mkdtemp(prefix="modal_demucs_"))
         try:
             in_path = workdir / (Path(file.filename or "input.mp3").name)
@@ -99,7 +101,7 @@ def fastapi_app():
 
             stem_folder = out_dir / safe_model / in_path.stem
             stems_b64: dict[str, str] = {}
-            for stem_name in ("vocals", "drums", "bass", "other"):
+            for stem_name in ("vocals", "drums", "bass", "guitar", "piano", "other"):
                 wav_file = stem_folder / f"{stem_name}.wav"
                 if wav_file.exists():
                     stems_b64[stem_name] = base64.b64encode(wav_file.read_bytes()).decode("ascii")

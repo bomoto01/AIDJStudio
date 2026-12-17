@@ -43,7 +43,7 @@ class CloudStemAdapter:
             "required_env": ["CLOUD_GPU_WORKER_URL (khuyến nghị Colab/HF Space miễn phí)", "hoặc HF_API_TOKEN"],
         }
 
-    async def separate_stems(self, audio_path: Path, track_id: str) -> dict[str, Any]:
+    async def separate_stems(self, audio_path: Path, track_id: str, model: str = "htdemucs") -> dict[str, Any]:
         """Dispatch stem separation to configured Cloud Worker."""
         if not self.is_configured():
             return {
@@ -64,7 +64,7 @@ class CloudStemAdapter:
                             f"{self.settings.cloud_gpu_worker_url.rstrip('/')}/separate",
                             headers=headers,
                             files={"file": (audio_path.name, fh, "application/octet-stream")},
-                            data={"track_id": track_id, "model": "htdemucs"},
+                            data={"track_id": track_id, "model": model},
                         )
                     resp.raise_for_status()
                     return {"ok": True, "status": "completed", "data": resp.json()}

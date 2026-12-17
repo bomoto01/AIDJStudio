@@ -115,7 +115,13 @@ export const api = {
     request<any>(`/api/analysis/${analysisId}/segments`, { method: "PUT", body: JSON.stringify(segments) }),
 
   listStems: (trackId: string) => request<any>(`/api/stems/track/${trackId}`),
-  separateStems: (trackId: string) => request<any>(`/api/stems/separate/${trackId}`, { method: "POST" }),
+  separateStems: (trackId: string, model: "htdemucs" | "htdemucs_6s" = "htdemucs") =>
+    request<any>(`/api/stems/separate/${trackId}?model=${encodeURIComponent(model)}`, { method: "POST" }),
+  transformStem: (stemId: string, payload: { semitones: number; tempo_rate: number }) =>
+    request<any>(`/api/stems/${stemId}/transform`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   listLibrary: (params: Record<string, string> = {}) => {
     const qs = new URLSearchParams(params).toString();

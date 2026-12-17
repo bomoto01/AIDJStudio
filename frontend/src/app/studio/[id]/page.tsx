@@ -107,6 +107,9 @@ export default function StudioWorkspacePage() {
   const [editBpm, setEditBpm] = useState("");
   const [editKey, setEditKey] = useState("");
   const [editOffset, setEditOffset] = useState("");
+  const [stemModel, setStemModel] = useState<"htdemucs" | "htdemucs_6s">("htdemucs");
+  const [stemShift, setStemShift] = useState<Record<string, { semitones: number; tempo: number }>>({});
+  const [transformedStemUrls, setTransformedStemUrls] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!getToken()) router.push("/login");
@@ -733,24 +736,34 @@ export default function StudioWorkspacePage() {
 
           {activeTab === "stems" && (
             <div className="rounded-xl border border-studio-border bg-studio-panel p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold text-white">Tách Stem Cloud (Vocal, Drums, Bass, Other)</h2>
-                  <p className="text-xs text-slate-400">Adapter chuẩn Cloud-first: Chỉ xử lý trên Cloud GPU Worker (Demucs).</p>
+                  <h2 className="text-base font-bold text-white">Tách Stem Cloud (Demucs 4-Stem / StemDeck 6-Stem)</h2>
+                  <p className="text-xs text-slate-400">Hỗ trợ tách 4 stems (Vocal, Drums, Bass, Other) hoặc 6 stems (+ Guitar, Piano) và chỉnh Pitch/Tempo.</p>
                 </div>
-                <button
-                  disabled={!activeTrackId}
-                  onClick={() =>
-                    runAction("Đang kiểm tra Cloud Stem Worker...", async () => {
-                      if (!activeTrackId) return;
-                      await api.separateStems(activeTrackId);
-                      await refetchStems();
-                    })
-                  }
-                  className="rounded-lg bg-studio-violet px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
-                >
-                  Gửi Tác Vụ Tách Stem
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={stemModel}
+                    onChange={(e) => setStemModel(e.target.value as "htdemucs" | "htdemucs_6s")}
+                    className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                  >
+                    <option value="htdemucs">4 Stems (htdemucs - Nhanh)</option>
+                    <option value="htdemucs_6s">6 Stems (htdemucs_6s + Guitar & Piano)</option>
+                  </select>
+                  <button
+                    disabled={!activeTrackId}
+                    onClick={() =>
+                      runAction(`Đang tách stem (${stemModel}) trên Cloud Worker...`, async () => {
+                        if (!activeTrackId) return;
+                        await api.separateStems(activeTrackId, stemModel);
+                        await refetchStems();
+                      })
+                    }
+                    className="rounded-lg bg-studio-violet px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    Gửi Tác Vụ Tách Stem
+                  </button>
+                </div>
               </div>
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200">
                 <div className="font-bold">Trạng thái Adapter: {stemsData?.adapter?.status || "not_configured"}</div>
@@ -758,15 +771,69 @@ export default function StudioWorkspacePage() {
               </div>
               {(stemsData?.items || []).length > 0 && (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {stemsData.items.map((st: any) => (
-                    <div key={st.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 space-y-2 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold uppercase text-studio-cyan">{st.stem_type}</span>
-                        <span className="font-mono text-[10px] text-slate-400">{st.provider}</span>
+                  {stemsData.items.map((st: any) => {
+                    const curShift = stemShift[st.id] || { semitones: 0, tempo: 1.0 };
+                    const activeUrl = transformedStemUrls[st.id] || st.stream_url;
+                    return (
+                      <div key={st.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold uppercase text-studio-cyan">{st.stem_type}</span>
+                          <span className="font-mono text-[10px] text-slate-400">{st.provider}</span>
+                        </div>
+                        <audio controls src={activeUrl} className="w-full h-8" />
+                        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-800/80">
+                          <label className="text-[11px] text-slate-400">
+                            Pitch:
+                            <input
+                              type="number"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={curShift.semitones}
+                              onChange={(e) =>
+                                setStemShift((prev) => ({
+                                  ...prev,
+                                  [st.id]: { ...curShift, semitones: Number(e.target.value) },
+                                }))
+                              }
+                              className="ml-1 w-14 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-white"
+                            />
+                          </label>
+                          <label className="text-[11px] text-slate-400">
+                            Tempo:
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={2.0}
+                              step={0.05}
+                              value={curShift.tempo}
+                              onChange={(e) =>
+                                setStemShift((prev) => ({
+                                  ...prev,
+                                  [st.id]: { ...curShift, tempo: Number(e.target.value) },
+                                }))
+                              }
+                              className="ml-1 w-16 rounded border border-studio-border bg-studio-panel px-1.5 py-0.5 text-white"
+                            />
+                          </label>
+                          <button
+                            onClick={() =>
+                              runAction(`Đang đổi Pitch/Tempo cho stem ${st.stem_type}...`, async () => {
+                                const res = await api.transformStem(st.id, {
+                                  semitones: curShift.semitones,
+                                  tempo_rate: curShift.tempo,
+                                });
+                                setTransformedStemUrls((prev) => ({ ...prev, [st.id]: res.stream_url }));
+                              })
+                            }
+                            className="ml-auto rounded bg-studio-cyan/20 px-2.5 py-1 text-[11px] font-semibold text-studio-cyan hover:bg-studio-cyan/30"
+                          >
+                            Áp Dụng Pitch/Tempo
+                          </button>
+                        </div>
                       </div>
-                      <audio controls src={st.stream_url} className="w-full h-8" />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
