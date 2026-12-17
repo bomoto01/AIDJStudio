@@ -864,28 +864,43 @@ def render_remix_audio(
                 mix[start_idx : start_idx + cr_len, 0] += crash_p
                 mix[start_idx : start_idx + cr_len, 1] += crash_p
 
-        # 2. Chest-Thumping Vinahouse Off-beat Sub & Warm Bassline ("Bùm - Ùm - Bùm - Ùm")
+        # 2. Genre-Aware FL Studio Bassline Engine (follows song's real bass_roots)
         if is_drop_or_main or "Intro" in s_type:
-            b_pos = b + 0.5 if preset["bass_pattern"] == "offbeat" else float(b)
-            b_start = int(b_pos * sec_per_beat * sr)
-            if b_start < n_samples:
-                b_len = min(int(0.42 * sec_per_beat * sr), n_samples - b_start)
-                bt = np.linspace(0, b_len / sr, b_len, endpoint=False)
-                b_note = bass_roots[bar_idx]
-                # Keep sub-bass in the sweet 42-75Hz chest-thump octave
-                while b_note > 39:
-                    b_note -= 12
-                while b_note < 28:
-                    b_note += 12
-                b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
-                b_drive = 2.0 if genre == "vinahouse_dap" else 1.8
-                bass_gain = (0.58 if is_drop_or_main else 0.34) * sec_energy
-                bass = _synth_punchy_bass(bt, b_freq, sr, style="vinahouse_offbeat", drive=b_drive, sub_level=0.95) * bass_gain
-                if len(bass) > 32:
-                    sos_blp = signal.butter(4, 240.0, btype="lowpass", fs=sr, output="sos")
-                    bass = signal.sosfilt(sos_blp, bass)
-                mix[b_start : b_start + b_len, 0] += bass
-                mix[b_start : b_start + b_len, 1] += bass
+            b_pat = preset.get("bass_pattern", "offbeat")
+            if b_pat == "rolling":
+                bass_offsets = [(0.25, 0.55), (0.5, 0.85), (0.75, 0.70)]
+            elif b_pat == "driving":
+                bass_offsets = [(0.5, 0.85), (0.75, 0.55)]
+            elif b_pat in ("groove", "sub"):
+                bass_offsets = [(0.0, 0.70), (0.75, 0.65)] if (b % 2 == 0) else [(0.5, 0.80)]
+            elif b_pat == "rumble":
+                bass_offsets = [(0.25, 0.60), (0.5, 0.75), (0.75, 0.55)]
+            else:
+                bass_offsets = [(0.5, 1.0)]
+
+            b_note = bass_roots[bar_idx]
+            while b_note > 39:
+                b_note -= 12
+            while b_note < 28:
+                b_note += 12
+            b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
+            b_drive = 2.0 if genre in ("vinahouse_dap", "techno") else 1.8
+            base_bass_gain = (0.56 if is_drop_or_main else 0.32) * sec_energy
+
+            for b_off, b_rel_gain in bass_offsets:
+                b_start = int((b + b_off) * sec_per_beat * sr)
+                if b_start < n_samples:
+                    dur_factor = 0.24 if len(bass_offsets) > 1 else 0.42
+                    b_len = min(int(dur_factor * sec_per_beat * sr), n_samples - b_start)
+                    bt = np.linspace(0, b_len / sr, b_len, endpoint=False)
+                    b_style = "808_sub" if b_pat == "sub" else ("rolling_bass" if len(bass_offsets) > 1 else "vinahouse_offbeat")
+                    bass = _synth_punchy_bass(bt, b_freq, sr, style=b_style, drive=b_drive, sub_level=0.95) * (base_bass_gain * b_rel_gain)
+                    if len(bass) > 32:
+                        lp_cut = 190.0 if b_pat == "rumble" else 260.0
+                        sos_blp = signal.butter(4, lp_cut, btype="lowpass", fs=sr, output="sos")
+                        bass = signal.sosfilt(sos_blp, bass)
+                    mix[b_start : b_start + b_len, 0] += bass
+                    mix[b_start : b_start + b_len, 1] += bass
 
         # 3. Build-up snare roll + White Noise Riser
         if "Build" in s_type:
@@ -903,48 +918,98 @@ def render_remix_audio(
             synth_bus[start_idx : start_idx + r_len, 0] += riser
             synth_bus[start_idx : start_idx + r_len, 1] += riser
 
-        # 4. Harmonically-Locked FL Studio Pluck/Pad (follows song's real chords, zero clash!)
+        # 4. Harmonically-Locked Pro FL Studio Synth Engine (ALL 12 genres, follows song's real chords!)
         has_vocal_source = vocal_mode != "instrumental" and (
             (vocal_stem_path is not None and vocal_stem_path.exists()) or (source_path is not None and source_path.exists())
         )
-        if is_haiyang and (is_drop_or_main or "Build" in s_type):
-            # Syncopated Vinahouse Pluck Pattern (1, 1.75, 2.5) locked to bar_chords
-            pluck_scale = 0.085 if has_vocal_source else 0.17
-            chord_notes = bar_chords[bar_idx]
-            for step_offset, n_idx in ((0.0, 0), (0.75, 2 % len(chord_notes)), (0.5, 1 % len(chord_notes))):
-                p_idx = int((b + step_offset) * sec_per_beat * sr)
-                if p_idx < n_samples:
-                    p_len = min(int(0.28 * sec_per_beat * sr), n_samples - p_idx)
-                    plt = np.linspace(0, p_len / sr, p_len, endpoint=False)
-                    p_freq = 440.0 * (2.0 ** ((chord_notes[n_idx] + 12 - 69) / 12.0))
-                    pl, pr = _synth_triple_osc_supersaw(plt, p_freq, detune_ratio=0.005)
-                    p_env = np.minimum(1.0, plt / 0.005) * np.exp(-plt * 12.5)
-                    if len(pl) > 24:
-                        sos_plk = signal.butter(2, 2600.0, btype="lowpass", fs=sr, output="sos")
-                        pl = signal.sosfilt(sos_plk, pl)
-                        pr = signal.sosfilt(sos_plk, pr)
-                    synth_bus[p_idx : p_idx + p_len, 0] += pl * p_env * pluck_scale * sec_energy
-                    synth_bus[p_idx : p_idx + p_len, 1] += pr * p_env * pluck_scale * sec_energy
-        elif not has_vocal_source:
+        lead_wave = preset.get("lead_wave", "pluck")
+        chord_notes = bar_chords[bar_idx]
+        synth_scale = (0.08 if has_vocal_source else 0.18) * sec_energy
+
+        if is_drop_or_main or "Build" in s_type or "Break" in s_type:
+            if lead_wave in ("pluck", "saw"):
+                # Syncopated Vinahouse / Tech-House Pluck
+                for step_offset, n_idx in ((0.0, 0), (0.5, 1 % len(chord_notes)), (0.75, 2 % len(chord_notes))):
+                    p_idx = int((b + step_offset) * sec_per_beat * sr)
+                    if p_idx < n_samples:
+                        p_len = min(int(0.28 * sec_per_beat * sr), n_samples - p_idx)
+                        plt = np.linspace(0, p_len / sr, p_len, endpoint=False)
+                        p_freq = 440.0 * (2.0 ** ((chord_notes[n_idx] + 12 - 69) / 12.0))
+                        pl, pr = _synth_triple_osc_supersaw(plt, p_freq, detune_ratio=0.005)
+                        p_env = np.minimum(1.0, plt / 0.005) * np.exp(-plt * 12.5)
+                        if len(pl) > 24:
+                            sos_plk = signal.butter(2, 2600.0, btype="lowpass", fs=sr, output="sos")
+                            pl, pr = signal.sosfilt(sos_plk, pl), signal.sosfilt(sos_plk, pr)
+                        synth_bus[p_idx : p_idx + p_len, 0] += pl * p_env * synth_scale
+                        synth_bus[p_idx : p_idx + p_len, 1] += pr * p_env * synth_scale
+            elif lead_wave == "supersaw":
+                # EDM / Trance / Progressive / Future Bass wide chord stabs & arps
+                if genre == "future_bass" and b % 2 == 0:
+                    fb_len = min(int(1.8 * sec_per_beat * sr), n_samples - start_idx)
+                    fbt = np.linspace(0, fb_len / sr, fb_len, endpoint=False)
+                    wobble = 0.55 + 0.45 * np.cos(2.0 * np.pi * (3.0 / sec_per_beat) * fbt)
+                    fb_env = np.minimum(1.0, fbt / 0.02) * np.exp(-fbt * 1.4) * wobble
+                    for c_note in chord_notes:
+                        c_freq = 440.0 * (2.0 ** ((c_note - 69) / 12.0))
+                        sl, sr_sig = _synth_triple_osc_supersaw(fbt, c_freq, detune_ratio=0.009)
+                        synth_bus[start_idx : start_idx + fb_len, 0] += sl * fb_env * (synth_scale * 0.55)
+                        synth_bus[start_idx : start_idx + fb_len, 1] += sr_sig * fb_env * (synth_scale * 0.55)
+                else:
+                    for step_half in (0, 1):
+                        a_idx = int((b + step_half * 0.5) * sec_per_beat * sr)
+                        if a_idx < n_samples:
+                            a_len = min(int(0.34 * sec_per_beat * sr), n_samples - a_idx)
+                            at = np.linspace(0, a_len / sr, a_len, endpoint=False)
+                            c_note = chord_notes[(b * 2 + step_half) % len(chord_notes)] + 12
+                            a_freq = 440.0 * (2.0 ** ((c_note - 69) / 12.0))
+                            al, ar = _synth_triple_osc_supersaw(at, a_freq, detune_ratio=0.007)
+                            a_env = np.minimum(1.0, at / 0.008) * np.exp(-at * 9.0)
+                            synth_bus[a_idx : a_idx + a_len, 0] += al * a_env * synth_scale
+                            synth_bus[a_idx : a_idx + a_len, 1] += ar * a_env * synth_scale
+            elif lead_wave in ("chord", "pad"):
+                # House / Deep House off-beat warm chord stabs
+                stab_off = 0.5 if (b % 2 == 0) else 0.75
+                s_idx = int((b + stab_off) * sec_per_beat * sr)
+                if s_idx < n_samples:
+                    s_len = min(int(0.30 * sec_per_beat * sr), n_samples - s_idx)
+                    st_t = np.linspace(0, s_len / sr, s_len, endpoint=False)
+                    s_env = np.minimum(1.0, st_t / 0.008) * np.exp(-st_t * 10.0)
+                    for c_note in chord_notes:
+                        c_freq = 440.0 * (2.0 ** ((c_note - 69) / 12.0))
+                        cl, cr = _synth_triple_osc_supersaw(st_t, c_freq, detune_ratio=0.004)
+                        if len(cl) > 24:
+                            sos_ch = signal.butter(2, 1800.0, btype="lowpass", fs=sr, output="sos")
+                            cl, cr = signal.sosfilt(sos_ch, cl), signal.sosfilt(sos_ch, cr)
+                        synth_bus[s_idx : s_idx + s_len, 0] += cl * s_env * (synth_scale * 0.45)
+                        synth_bus[s_idx : s_idx + s_len, 1] += cr * s_env * (synth_scale * 0.45)
+            elif lead_wave == "acid":
+                # Techno 16th-note 303-style acid riff
+                for q_step in (0.0, 0.25, 0.5, 0.75):
+                    q_idx = int((b + q_step) * sec_per_beat * sr)
+                    if q_idx < n_samples:
+                        q_len = min(int(0.20 * sec_per_beat * sr), n_samples - q_idx)
+                        qt = np.linspace(0, q_len / sr, q_len, endpoint=False)
+                        q_note = chord_notes[int(q_step * 4) % len(chord_notes)]
+                        q_freq = 440.0 * (2.0 ** ((q_note - 69) / 12.0))
+                        acid_raw = 2.0 * (qt * q_freq - np.floor(0.5 + qt * q_freq))
+                        if len(acid_raw) > 24:
+                            sos_ac = signal.butter(2, [350.0, 2200.0], btype="bandpass", fs=sr, output="sos")
+                            acid_raw = signal.sosfilt(sos_ac, acid_raw)
+                        ac_env = np.minimum(1.0, qt / 0.004) * np.exp(-qt * 14.0)
+                        synth_bus[q_idx : q_idx + q_len, 0] += acid_raw * ac_env * synth_scale
+                        synth_bus[q_idx : q_idx + q_len, 1] += acid_raw * ac_env * synth_scale
+
+            # Warm harmonic pad layer on bar starts (instrumental or soft background)
             if b % 4 == 0:
                 pad_len = min(int(3.9 * sec_per_beat * sr), n_samples - start_idx)
                 pt = np.linspace(0, pad_len / sr, pad_len, endpoint=False)
-                pad_env = np.minimum(1.0, pt / 0.12) * np.exp(-pt * 0.65)
-                for c_note in bar_chords[bar_idx]:
+                pad_env = np.minimum(1.0, pt / 0.14) * np.exp(-pt * 0.65)
+                pad_gain = (0.035 if has_vocal_source else 0.085) * sec_energy
+                for c_note in chord_notes:
                     c_freq = 440.0 * (2.0 ** ((c_note - 69) / 12.0))
                     p_l, p_r = _synth_triple_osc_supersaw(pt, c_freq, detune_ratio=0.004)
-                    synth_bus[start_idx : start_idx + pad_len, 0] += p_l * pad_env * 0.09 * sec_energy
-                    synth_bus[start_idx : start_idx + pad_len, 1] += p_r * pad_env * 0.09 * sec_energy
-
-            if melody_mode != "original" and (is_drop_or_main or "Break" in s_type):
-                l_len = min(int(0.50 * sec_per_beat * sr), n_samples - start_idx)
-                lt = np.linspace(0, l_len / sr, l_len, endpoint=False)
-                l_note = melody_notes[b % len(melody_notes)]
-                l_freq = 440.0 * (2.0 ** ((l_note - 69) / 12.0))
-                lead_l, lead_r = _synth_triple_osc_supersaw(lt, l_freq, detune_ratio=0.007)
-                env = np.minimum(1.0, lt / 0.012) * np.exp(-lt * 4.8)
-                synth_bus[start_idx : start_idx + l_len, 0] += lead_l * env * 0.22 * sec_energy
-                synth_bus[start_idx : start_idx + l_len, 1] += lead_r * env * 0.22 * sec_energy
+                    synth_bus[start_idx : start_idx + pad_len, 0] += p_l * pad_env * pad_gain
+                    synth_bus[start_idx : start_idx + pad_len, 1] += p_r * pad_env * pad_gain
 
     # Apply LMMS-style Sidechain Pumping Envelope + Tempo Delay/Reverb to synth_bus
     synth_bus = _apply_tempo_delay_reverb(synth_bus, sr, sec_per_beat)
