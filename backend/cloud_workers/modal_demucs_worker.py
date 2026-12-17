@@ -39,7 +39,8 @@ image = (
 
 @app.function(
     image=image,
-    gpu="T4",
+    cpu=4.0,
+    memory=8192,
     timeout=300,
     scaledown_window=120,
 )
@@ -81,6 +82,8 @@ def fastapi_app():
                 "python",
                 "-m",
                 "demucs.separate",
+                "-d",
+                "cpu",
                 "-n",
                 safe_model,
                 "-o",
