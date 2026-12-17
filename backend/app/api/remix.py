@@ -57,6 +57,14 @@ ARRANGEMENT_TEMPLATES = {
         {"section_type": "Drop 2", "bars": 16, "energy": 1.00},
         {"section_type": "Outro", "bars": 8, "energy": 0.50},
     ],
+    "haiyang_vinahouse": [
+        {"section_type": "Intro", "bars": 8, "energy": 0.52},
+        {"section_type": "Build-up", "bars": 8, "energy": 0.84},
+        {"section_type": "Drop 1", "bars": 16, "energy": 0.98},
+        {"section_type": "Breakdown", "bars": 8, "energy": 0.44},
+        {"section_type": "Drop 2", "bars": 16, "energy": 1.00},
+        {"section_type": "Outro", "bars": 8, "energy": 0.50},
+    ],
     "viet_remix": [
         {"section_type": "Intro", "bars": 8, "energy": 0.45},
         {"section_type": "Breakdown", "bars": 8, "energy": 0.55},
@@ -228,6 +236,7 @@ def create_and_render_remix(
     source_path = None
     vocal_stem_path = None
     source_bpm = None
+    detected_chords = None
     if body.source_track_id:
         src = db.query(SourceTrack).filter(SourceTrack.id == body.source_track_id).first()
         if src:
@@ -251,6 +260,7 @@ def create_and_render_remix(
             )
             if analysis:
                 source_bpm = analysis.bpm
+                detected_chords = analysis.chords
 
     sections_cfg = body.arrangement or ARRANGEMENT_TEMPLATES.get(body.genre, DEFAULT_ARRANGEMENT)
     remix_id = str(uuid.uuid4())
@@ -274,6 +284,7 @@ def create_and_render_remix(
         vocal_stem_path=vocal_stem_path,
         out_musicxml=xml_path,
         title=body.name,
+        detected_chords=detected_chords,
     )
     storage.save_file(out_key, out_path, "audio/wav")
     if xml_path.exists():

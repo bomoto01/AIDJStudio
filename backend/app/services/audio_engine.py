@@ -31,6 +31,7 @@ NOTE_TO_MIDI = {
 GENRE_PRESETS: dict[str, dict[str, Any]] = {
     "vinahouse": {"bpm": 140.0, "kick_freq": 54.0, "bass_pattern": "offbeat", "lead_wave": "saw", "sidechain": 0.65},
     "vinahouse_dap": {"bpm": 140.0, "kick_freq": 49.0, "bass_pattern": "offbeat", "lead_wave": "supersaw", "sidechain": 0.78},
+    "haiyang_vinahouse": {"bpm": 136.0, "kick_freq": 50.0, "bass_pattern": "offbeat", "lead_wave": "pluck", "sidechain": 0.72},
     "viet_remix": {"bpm": 134.0, "kick_freq": 56.0, "bass_pattern": "offbeat", "lead_wave": "pluck", "sidechain": 0.55},
     "edm": {"bpm": 128.0, "kick_freq": 52.0, "bass_pattern": "driving", "lead_wave": "supersaw", "sidechain": 0.7},
     "house": {"bpm": 124.0, "kick_freq": 55.0, "bass_pattern": "groove", "lead_wave": "chord", "sidechain": 0.45},
@@ -697,6 +698,45 @@ def _synth_triple_osc_supersaw(t: np.ndarray, freq: float, detune_ratio: float =
     return left, right
 
 
+def _parse_chord_symbol(symbol: str) -> tuple[list[int], int]:
+    """Convert a chord symbol like 'Gm', 'A#', 'Dm', 'F' into (triad_midi, bass_root_midi)."""
+    s = (symbol or "").strip()
+    if not s:
+        return [60, 63, 67], 36
+    is_minor = s.endswith("m") and not s.endswith("dim")
+    root_name = s[:-1] if is_minor else s
+    root_midi = NOTE_TO_MIDI.get(root_name, 60)
+    third = 3 if is_minor else 4
+    triad = [root_midi, root_midi + third, root_midi + 7]
+    bass_root = root_midi - 24
+    while bass_root > 39:
+        bass_root -= 12
+    while bass_root < 28:
+        bass_root += 12
+    return triad, bass_root
+
+
+def _chords_from_analysis(
+    detected_chords: list[dict[str, Any]] | None,
+    total_bars: int,
+    fallback_chords: list[list[int]],
+    fallback_roots: list[int],
+) -> tuple[list[list[int]], list[int]]:
+    """Use real detected song chords per bar when available so bass/pluck never clash."""
+    if not detected_chords:
+        return fallback_chords, fallback_roots
+    parsed = [_parse_chord_symbol(str(c.get("chord", ""))) for c in detected_chords if isinstance(c, dict) and c.get("chord")]
+    if not parsed:
+        return fallback_chords, fallback_roots
+    bar_chords: list[list[int]] = []
+    bass_roots: list[int] = []
+    for i in range(total_bars):
+        triad, root = parsed[i % len(parsed)]
+        bar_chords.append(triad)
+        bass_roots.append(root)
+    return bar_chords, bass_roots
+
+
 def render_remix_audio(
     out_wav: Path,
     source_path: Path | None,
@@ -713,6 +753,7 @@ def render_remix_audio(
     out_musicxml: Path | None = None,
     title: str = "AI DJ STUDIO Remix",
     source_offset_seconds: float = 0.0,
+    detected_chords: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Render a real multi-section DJ Remix WAV using LMMS-inspired DSP & MuseScore harmony."""
     sr = 44100
@@ -725,10 +766,15 @@ def render_remix_audio(
     total_beats = max(4, int(duration_seconds / sec_per_beat))
     total_bars = max(1, (total_beats + 3) // 4)
     harmony = build_harmonic_progression(musical_key, genre, bars=total_bars)
-    bar_chords = harmony["bar_chords"]
-    bass_roots = harmony["bass_roots"]
+    bar_chords, bass_roots = _chords_from_analysis(
+        detected_chords,
+        total_bars,
+        harmony["bar_chords"],
+        harmony["bass_roots"],
+    )
     arp_notes = harmony["arp_notes"]
     melody_notes = harmony["melody_notes"]
+    is_haiyang = genre == "haiyang_vinahouse"
 
     # Build beat-by-beat energy curve from arrangement sections
     section_map: list[tuple[int, int, str, float]] = []
@@ -789,15 +835,34 @@ def render_remix_audio(
 
             hat_idx = int((b + 0.5) * sec_per_beat * sr)
             if hat_idx < n_samples:
-                h_len = min(int(0.075 * sr), n_samples - hat_idx)
+                h_len = min(int(0.08 * sr), n_samples - hat_idx)
                 ht = np.linspace(0, h_len / sr, h_len, endpoint=False)
-                raw_hat = rng.uniform(-1, 1, h_len) * np.exp(-ht * 48.0)
+                raw_hat = rng.uniform(-1, 1, h_len) * np.exp(-ht * (42.0 if is_haiyang else 48.0))
                 if len(raw_hat) > 24:
-                    sos_ht = signal.butter(2, [4500.0, 10500.0], btype="bandpass", fs=sr, output="sos")
+                    lo_h = 5800.0 if is_haiyang else 4500.0
+                    sos_ht = signal.butter(2, [lo_h, 11500.0], btype="bandpass", fs=sr, output="sos")
                     raw_hat = signal.sosfilt(sos_ht, raw_hat)
-                hat = raw_hat * 0.12 * sec_energy
+                hat = raw_hat * (0.16 if is_haiyang else 0.12) * sec_energy
                 mix[hat_idx : hat_idx + h_len, 0] += hat
                 mix[hat_idx : hat_idx + h_len, 1] += hat
+
+            # FL Studio 4-bar / 8-bar Drum Fill Turnaround & Phrase Crash
+            if is_drop_or_main and (b % 16 == 15):
+                for sub_f in (0.0, 0.25, 0.5, 0.75):
+                    f_idx = int((b + sub_f) * sec_per_beat * sr)
+                    if f_idx < n_samples:
+                        f_len = min(int(0.09 * sr), n_samples - f_idx)
+                        ft = np.linspace(0, f_len / sr, f_len, endpoint=False)
+                        tom = np.sin(2.0 * np.pi * (140.0 - 45.0 * sub_f) * ft) * np.exp(-ft * 26.0) * 0.20
+                        sn = rng.uniform(-1, 1, f_len) * np.exp(-ft * 32.0) * 0.14
+                        mix[f_idx : f_idx + f_len, 0] += (tom + sn) * sec_energy
+                        mix[f_idx : f_idx + f_len, 1] += (tom + sn) * sec_energy
+            if is_drop_or_main and (b % 32 == 0) and b > 0:
+                cr_len = min(int(1.0 * sr), n_samples - start_idx)
+                crt = np.linspace(0, cr_len / sr, cr_len, endpoint=False)
+                crash_p = rng.uniform(-1, 1, cr_len) * np.exp(-crt * 4.2) * 0.14 * sec_energy
+                mix[start_idx : start_idx + cr_len, 0] += crash_p
+                mix[start_idx : start_idx + cr_len, 1] += crash_p
 
         # 2. Chest-Thumping Vinahouse Off-beat Sub & Warm Bassline ("Bùm - Ùm - Bùm - Ùm")
         if is_drop_or_main or "Intro" in s_type:
@@ -838,11 +903,29 @@ def render_remix_audio(
             synth_bus[start_idx : start_idx + r_len, 0] += riser
             synth_bus[start_idx : start_idx + r_len, 1] += riser
 
-        # 4. Harmonic Pad & Lead: ONLY play synthetic melody when in instrumental mode (never clash with real vocal!)
+        # 4. Harmonically-Locked FL Studio Pluck/Pad (follows song's real chords, zero clash!)
         has_vocal_source = vocal_mode != "instrumental" and (
             (vocal_stem_path is not None and vocal_stem_path.exists()) or (source_path is not None and source_path.exists())
         )
-        if not has_vocal_source:
+        if is_haiyang and (is_drop_or_main or "Build" in s_type):
+            # Syncopated Vinahouse Pluck Pattern (1, 1.75, 2.5) locked to bar_chords
+            pluck_scale = 0.085 if has_vocal_source else 0.17
+            chord_notes = bar_chords[bar_idx]
+            for step_offset, n_idx in ((0.0, 0), (0.75, 2 % len(chord_notes)), (0.5, 1 % len(chord_notes))):
+                p_idx = int((b + step_offset) * sec_per_beat * sr)
+                if p_idx < n_samples:
+                    p_len = min(int(0.28 * sec_per_beat * sr), n_samples - p_idx)
+                    plt = np.linspace(0, p_len / sr, p_len, endpoint=False)
+                    p_freq = 440.0 * (2.0 ** ((chord_notes[n_idx] + 12 - 69) / 12.0))
+                    pl, pr = _synth_triple_osc_supersaw(plt, p_freq, detune_ratio=0.005)
+                    p_env = np.minimum(1.0, plt / 0.005) * np.exp(-plt * 12.5)
+                    if len(pl) > 24:
+                        sos_plk = signal.butter(2, 2600.0, btype="lowpass", fs=sr, output="sos")
+                        pl = signal.sosfilt(sos_plk, pl)
+                        pr = signal.sosfilt(sos_plk, pr)
+                    synth_bus[p_idx : p_idx + p_len, 0] += pl * p_env * pluck_scale * sec_energy
+                    synth_bus[p_idx : p_idx + p_len, 1] += pr * p_env * pluck_scale * sec_energy
+        elif not has_vocal_source:
             if b % 4 == 0:
                 pad_len = min(int(3.9 * sec_per_beat * sr), n_samples - start_idx)
                 pt = np.linspace(0, pad_len / sr, pad_len, endpoint=False)
@@ -945,14 +1028,26 @@ def render_remix_audio(
             # Gentle sidechain ducking (0.18 depth) so kick punches without burying the voice
             v_duck = (1.0 - 0.18 * np.exp(-beat_phase[:copy_len] * 9.0)).astype(np.float32)
             vocal_sig = vocal_sig * v_duck
-            # Subtle stereo width on vocal via short Haas/room tap
-            v_l = vocal_sig
+            # Subtle stereo width + FL Studio tempo-synced delay & plate tail on clean vocal
+            v_l = vocal_sig.copy()
             v_r = np.zeros_like(vocal_sig)
             haas = int(0.011 * sr)
             if copy_len > haas:
                 v_r[haas:] = vocal_sig[:-haas] * 0.88 + vocal_sig[haas:] * 0.12
             else:
-                v_r = vocal_sig
+                v_r = vocal_sig.copy()
+            if using_clean_stem:
+                d_14 = int(0.5 * sec_per_beat * sr)
+                d_38 = int(0.75 * sec_per_beat * sr)
+                if 0 < d_14 < copy_len:
+                    v_l[d_14:] += vocal_sig[: copy_len - d_14] * 0.11
+                if 0 < d_38 < copy_len:
+                    v_r[d_38:] += vocal_sig[: copy_len - d_38] * 0.10
+                for tap_ms, tg in ((29, 0.08), (53, 0.06), (89, 0.04)):
+                    tp = int(tap_ms * sr / 1000)
+                    if 0 < tp < copy_len:
+                        v_l[tp:] += vocal_sig[: copy_len - tp] * tg
+                        v_r[tp:] += vocal_sig[: copy_len - tp] * tg
             mix[:copy_len, 0] += v_l
             mix[:copy_len, 1] += v_r
 
