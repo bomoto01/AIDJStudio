@@ -811,15 +811,16 @@ def render_remix_audio(
             mix[start_idx : start_idx + imp_len, 0] += crash + sub_drop
             mix[start_idx : start_idx + imp_len, 1] += crash + sub_drop
 
-        # 1. Hard-Hitting Club 4-on-the-floor Kick (49Hz sub-body + punchy 1.8kHz beater click)
+        # 1. Hard-Hitting Club 4-on-the-floor Kick (50Hz sub + 95Hz chest-punch + 2.2kHz beater click)
         if "Break" not in s_type:
             k_len = min(int(0.29 * sec_per_beat * sr), n_samples - start_idx)
             kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
-            freq_env = 49.0 + 145.0 * np.exp(-kt * 44.0)
-            click = np.sin(2.0 * np.pi * 1800.0 * kt) * np.exp(-kt * 230.0) * 0.22
-            body = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.2)
-            k_gain = (0.82 * sec_energy + 0.10) if is_drop_or_main else (0.46 * sec_energy + 0.06)
-            kick = np.tanh(1.75 * (body + click)) * k_gain
+            freq_env = 50.0 + 165.0 * np.exp(-kt * 44.0)
+            click = np.sin(2.0 * np.pi * 2200.0 * kt) * np.exp(-kt * 240.0) * 0.24
+            chest_punch = np.sin(2.0 * np.pi * 95.0 * kt) * np.exp(-kt * 22.0) * 0.42
+            body = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 9.8)
+            k_gain = (0.86 * sec_energy + 0.10) if is_drop_or_main else (0.48 * sec_energy + 0.06)
+            kick = np.tanh(1.85 * (body + chest_punch + click)) * k_gain
             mix[start_idx : start_idx + k_len, 0] += kick
             mix[start_idx : start_idx + k_len, 1] += kick
 
@@ -897,7 +898,7 @@ def render_remix_audio(
                     b_style = "808_sub" if b_pat == "sub" else ("rolling_bass" if len(bass_offsets) > 1 else "vinahouse_offbeat")
                     bass = _synth_punchy_bass(bt, b_freq, sr, style=b_style, drive=b_drive, sub_level=0.95) * (base_bass_gain * b_rel_gain)
                     if len(bass) > 32:
-                        lp_cut = 200.0 if b_pat == "rumble" else 300.0
+                        lp_cut = 240.0 if b_pat == "rumble" else 420.0
                         sos_blp = signal.butter(4, lp_cut, btype="lowpass", fs=sr, output="sos")
                         bass = signal.sosfilt(sos_blp, bass)
                     mix[b_start : b_start + b_len, 0] += bass
@@ -1139,11 +1140,11 @@ def render_remix_audio(
         hi_r = signal.sosfilt(sos_hp, mix[:, 1])
         mix[:, 0] = sub_mono + hi_l
         mix[:, 1] = sub_mono + hi_r
-        mix = np.tanh(1.15 * mix) / np.tanh(1.15)
+        mix = np.tanh(1.38 * mix) / np.tanh(1.38)
 
     peak = float(np.max(np.abs(mix)))
     if peak > 0.95:
-        mix = mix / peak * 0.92
+        mix = mix / peak * 0.94
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(out_wav), mix, sr, subtype="PCM_16")
