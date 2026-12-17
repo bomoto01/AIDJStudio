@@ -811,14 +811,15 @@ def render_remix_audio(
             mix[start_idx : start_idx + imp_len, 0] += crash + sub_drop
             mix[start_idx : start_idx + imp_len, 1] += crash + sub_drop
 
-        # 1. Deep, Tight Vinahouse "Đập Đập" 4-on-the-floor Kick (48Hz sub-body + warm 1.2kHz transient, zero harshness)
+        # 1. Hard-Hitting Club 4-on-the-floor Kick (49Hz sub-body + punchy 1.8kHz beater click)
         if "Break" not in s_type:
-            k_len = min(int(0.28 * sec_per_beat * sr), n_samples - start_idx)
+            k_len = min(int(0.29 * sec_per_beat * sr), n_samples - start_idx)
             kt = np.linspace(0, k_len / sr, k_len, endpoint=False)
-            freq_env = 48.0 + 115.0 * np.exp(-kt * 42.0)
-            click = np.sin(2.0 * np.pi * 1250.0 * kt) * np.exp(-kt * 210.0) * 0.16
-            body = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 11.0)
-            kick = np.tanh(1.45 * (body + click)) * (0.64 * sec_energy + 0.08)
+            freq_env = 49.0 + 145.0 * np.exp(-kt * 44.0)
+            click = np.sin(2.0 * np.pi * 1800.0 * kt) * np.exp(-kt * 230.0) * 0.22
+            body = np.sin(2.0 * np.pi * np.cumsum(freq_env) / sr) * np.exp(-kt * 10.2)
+            k_gain = (0.82 * sec_energy + 0.10) if is_drop_or_main else (0.46 * sec_energy + 0.06)
+            kick = np.tanh(1.75 * (body + click)) * k_gain
             mix[start_idx : start_idx + k_len, 0] += kick
             mix[start_idx : start_idx + k_len, 1] += kick
 
@@ -884,8 +885,8 @@ def render_remix_audio(
             while b_note < 28:
                 b_note += 12
             b_freq = 440.0 * (2.0 ** ((b_note - 69) / 12.0))
-            b_drive = 2.0 if genre in ("vinahouse_dap", "techno") else 1.8
-            base_bass_gain = (0.56 if is_drop_or_main else 0.32) * sec_energy
+            b_drive = 2.4 if genre in ("vinahouse_dap", "haiyang_vinahouse", "techno") else 2.0
+            base_bass_gain = (0.72 if is_drop_or_main else 0.36) * sec_energy
 
             for b_off, b_rel_gain in bass_offsets:
                 b_start = int((b + b_off) * sec_per_beat * sr)
@@ -896,7 +897,7 @@ def render_remix_audio(
                     b_style = "808_sub" if b_pat == "sub" else ("rolling_bass" if len(bass_offsets) > 1 else "vinahouse_offbeat")
                     bass = _synth_punchy_bass(bt, b_freq, sr, style=b_style, drive=b_drive, sub_level=0.95) * (base_bass_gain * b_rel_gain)
                     if len(bass) > 32:
-                        lp_cut = 190.0 if b_pat == "rumble" else 260.0
+                        lp_cut = 200.0 if b_pat == "rumble" else 300.0
                         sos_blp = signal.butter(4, lp_cut, btype="lowpass", fs=sr, output="sos")
                         bass = signal.sosfilt(sos_blp, bass)
                     mix[b_start : b_start + b_len, 0] += bass
@@ -1057,10 +1058,22 @@ def render_remix_audio(
             y_src = y_raw if y_raw.ndim == 1 else y_raw[0]
             if not using_clean_stem:
                 y_src, _ = librosa.effects.hpss(y_src, margin=2.0)
-        # Beat-grid alignment: snap the source track's first beat to Beat 0 so Kick/Bass lock in phase
-        if len(y_src) > sr * 2 and float(np.max(np.abs(y_src))) > 1e-4:
+        # Beat-grid alignment: detect true drum beat from full source_path (never isolated vocals!)
+        beat_ref_signal = y_src
+        if using_clean_stem and source_path is not None and source_path.exists():
             try:
-                _tempo, b_frames = librosa.beat.beat_track(y=y_src[: min(len(y_src), sr * 12)], sr=sr)
+                beat_ref_signal, _ = librosa.load(
+                    str(source_path),
+                    sr=sr,
+                    mono=True,
+                    offset=max(0.0, float(source_offset_seconds)),
+                    duration=12.0,
+                )
+            except Exception:
+                beat_ref_signal = y_src
+        if len(beat_ref_signal) > sr * 2 and float(np.max(np.abs(beat_ref_signal))) > 1e-4:
+            try:
+                _tempo, b_frames = librosa.beat.beat_track(y=beat_ref_signal[: min(len(beat_ref_signal), sr * 12)], sr=sr)
                 if len(b_frames) > 0:
                     first_beat_idx = int(librosa.frames_to_samples(b_frames[0]))
                     if 0 < first_beat_idx < min(len(y_src) - sr, sr * 4):
@@ -1084,14 +1097,14 @@ def render_remix_audio(
             # Auto-RMS normalization so vocal/song is clearly louder than the beat
             active_mask = np.abs(vocal_sig) > 0.015
             cur_rms = float(np.sqrt(np.mean(np.square(vocal_sig[active_mask])))) if np.any(active_mask) else float(np.sqrt(np.mean(np.square(vocal_sig))))
-            target_rms = (0.18 if vocal_mode == "keep_vocal" else 0.14) if using_clean_stem else (0.15 if vocal_mode == "keep_vocal" else 0.11)
+            target_rms = (0.16 if vocal_mode == "keep_vocal" else 0.13) if using_clean_stem else (0.14 if vocal_mode == "keep_vocal" else 0.11)
             gain = min(3.2, target_rms / max(cur_rms, 1e-4))
             vocal_sig = np.tanh(1.1 * (vocal_sig * gain))
 
             if vocal_mode == "chop_vocal":
                 vocal_sig = _apply_vocal_chop_stutter(vocal_sig, sr, sec_per_beat)
-            # Gentle sidechain ducking (0.18 depth) so kick punches without burying the voice
-            v_duck = (1.0 - 0.18 * np.exp(-beat_phase[:copy_len] * 9.0)).astype(np.float32)
+            # Club sidechain ducking (0.24 depth) so hard-hitting kick punches through cleanly
+            v_duck = (1.0 - 0.24 * np.exp(-beat_phase[:copy_len] * 8.5)).astype(np.float32)
             vocal_sig = vocal_sig * v_duck
             # Subtle stereo width + FL Studio tempo-synced delay & plate tail on clean vocal
             v_l = vocal_sig.copy()
