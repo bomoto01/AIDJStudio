@@ -12,6 +12,7 @@ from app.models.entities import (
     AppSetting,
     ArrangementSection,
     AudioAnalysis,
+    BeatLibraryItem,
     Project,
     RemixTrack,
     RemixVersion,
@@ -269,6 +270,19 @@ def create_and_render_remix(
     xml_key = f"projects/{body.project_id}/remixes/{remix_id}.musicxml"
     xml_path = storage.local_path_for(xml_key)
 
+    beat_wav_path = None
+    beat_bpm = None
+    beat_key = None
+    if getattr(body, "beat_library_id", None):
+        beat_item = db.query(BeatLibraryItem).filter(BeatLibraryItem.id == body.beat_library_id).first()
+        if beat_item and beat_item.storage_key:
+            try:
+                beat_wav_path = storage.ensure_local_copy(beat_item.storage_key)
+                beat_bpm = beat_item.bpm
+                beat_key = beat_item.musical_key
+            except FileNotFoundError:
+                beat_wav_path = None
+
     render_meta = render_remix_audio(
         out_wav=out_path,
         source_path=source_path,
@@ -285,6 +299,9 @@ def create_and_render_remix(
         out_musicxml=xml_path,
         title=body.name,
         detected_chords=detected_chords,
+        beat_wav_path=beat_wav_path,
+        beat_bpm=beat_bpm,
+        beat_key=beat_key,
     )
     storage.save_file(out_key, out_path, "audio/wav")
     if xml_path.exists():

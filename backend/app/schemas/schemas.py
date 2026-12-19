@@ -78,6 +78,7 @@ class RemixCreateRequest(BaseModel):
     vocal_mode: Literal["keep_vocal", "chop_vocal", "instrumental"] = "keep_vocal"
     melody_mode: Literal["ai_lead", "supersaw", "pluck", "original"] = "ai_lead"
     arrangement: list[dict[str, Any]] | None = None
+    beat_library_id: str | None = None
 
 
 class ArrangementUpdateRequest(BaseModel):

@@ -146,6 +146,63 @@ def list_library(
     }
 
 
+def _key_distance_semitones(key_a: str, key_b: str) -> int:
+    note_map = {
+        "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
+        "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+    }
+    def _root(k: str) -> int:
+        s = (k or "Am").strip()
+        if s.endswith("m") and not s.endswith("dim"):
+            s = s[:-1]
+        return note_map.get(s, 9)
+    diff = abs(_root(key_a) - _root(key_b)) % 12
+    return min(diff, 12 - diff)
+
+
+@router.get("/match")
+def match_saved_beats(
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    musical_key: str = Query(default="Am"),
+    bpm: float = Query(default=136.0),
+    limit: int = Query(default=5, ge=1, le=20),
+):
+    """Find saved Full Beat items in Beat Library that best match a song's Key & BPM."""
+    storage = StorageService()
+    candidates = (
+        db.query(BeatLibraryItem)
+        .filter(BeatLibraryItem.category == "Full Beat", BeatLibraryItem.storage_key.isnot(None))
+        .all()
+    )
+    scored = []
+    for it in candidates:
+        k_dist = _key_distance_semitones(it.musical_key, musical_key)
+        b_dist = abs(float(it.bpm) - float(bpm))
+        score = round(max(0.0, 100.0 - k_dist * 10.0 - b_dist * 0.8), 1)
+        scored.append((score, k_dist, b_dist, it))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return {
+        "target_key": musical_key,
+        "target_bpm": bpm,
+        "items": [
+            {
+                "id": it.id,
+                "name": it.name,
+                "genre": it.genre,
+                "bpm": it.bpm,
+                "musical_key": it.musical_key,
+                "duration_seconds": it.duration_seconds,
+                "key_distance": k_dist,
+                "bpm_diff": round(b_dist, 1),
+                "match_score": score,
+                "stream_url": storage.get_signed_url(it.storage_key) if it.storage_key else None,
+            }
+            for score, k_dist, b_dist, it in scored[:limit]
+        ],
+    }
+
+
 def _get_favorite_ids(db: Session) -> set[str]:
     row = db.query(AppSetting).filter(AppSetting.key == "library_favorites").first()
     if row and isinstance(row.value, dict):
