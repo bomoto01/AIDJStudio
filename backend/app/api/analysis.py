@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_owner
-from app.models.entities import AudioAnalysis, BeatMap, SongStructureSegment, SourceTrack
+from app.models.entities import AudioAnalysis, BeatLibraryItem, BeatMap, SongStructureSegment, SourceTrack
 from app.schemas.schemas import AnalysisOverrideRequest, SegmentUpdate
 from app.services.audio_engine import analyze_audio_file, extract_zoomed_waveform
 from app.services.job_runner import create_job
@@ -264,3 +264,122 @@ def update_structure_segments(
     db.commit()
     db.refresh(analysis)
     return _serialize_analysis(analysis)
+
+
+def _key_semitone_info(src_key: str, tgt_key: str) -> tuple[int, int]:
+    """Return (abs_distance_0_to_6, signed_shift_-5_to_6) between two key roots."""
+    note_map = {
+        "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
+        "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+    }
+    def _root(k: str) -> int:
+        s = (k or "Am").strip()
+        if s.endswith("m") and not s.endswith("dim"):
+            s = s[:-1]
+        return note_map.get(s, 9)
+    signed = (_root(tgt_key) - _root(src_key)) % 12
+    if signed > 6:
+        signed -= 12
+    return abs(signed), signed
+
+
+def _smart_bpm_diff(bpm_a: float, bpm_b: float) -> float:
+    """Compare BPMs including half-time / double-time compatibility."""
+    a, b = float(bpm_a or 0), float(bpm_b or 0)
+    if a <= 0 or b <= 0:
+        return 999.0
+    return min(abs(a - b), abs(a * 2.0 - b), abs(a - b * 2.0))
+
+
+@router.get("/{track_id}/recommendations")
+def get_mix_recommendations(
+    track_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+    limit: int = 5,
+):
+    """Auto-recommend matching saved Beats & compatible Songs to mix/mashup with a track."""
+    track = db.query(SourceTrack).filter(SourceTrack.id == track_id).first()
+    if not track:
+        raise HTTPException(status_code=404, detail="Không tìm thấy track.")
+    analysis = (
+        db.query(AudioAnalysis)
+        .filter(AudioAnalysis.track_id == track_id)
+        .order_by(AudioAnalysis.created_at.desc())
+        .first()
+    )
+    if not analysis:
+        return {"needs_analysis": True, "track_id": track_id, "matched_beats": [], "matched_tracks": []}
+
+    storage = StorageService()
+    src_bpm = float(analysis.bpm)
+    src_key = str(analysis.musical_key)
+
+    # 1. Rank saved Full Beat items from Beat Library
+    beats = (
+        db.query(BeatLibraryItem)
+        .filter(BeatLibraryItem.category == "Full Beat", BeatLibraryItem.storage_key.isnot(None))
+        .all()
+    )
+    scored_beats = []
+    for b in beats:
+        k_dist, shift = _key_semitone_info(b.musical_key, src_key)
+        b_diff = _smart_bpm_diff(b.bpm, src_bpm)
+        score = round(max(0.0, 100.0 - k_dist * 9.0 - b_diff * 0.7), 1)
+        scored_beats.append((score, k_dist, shift, b_diff, b))
+    scored_beats.sort(key=lambda x: x[0], reverse=True)
+
+    # 2. Rank other analyzed SourceTracks for DJ mixing / mashup
+    other_tracks = db.query(SourceTrack).filter(SourceTrack.id != track_id).all()
+    scored_tracks = []
+    for ot in other_tracks:
+        oa = (
+            db.query(AudioAnalysis)
+            .filter(AudioAnalysis.track_id == ot.id)
+            .order_by(AudioAnalysis.created_at.desc())
+            .first()
+        )
+        if not oa:
+            continue
+        k_dist, shift = _key_semitone_info(oa.musical_key, src_key)
+        b_diff = _smart_bpm_diff(oa.bpm, src_bpm)
+        score = round(max(0.0, 100.0 - k_dist * 9.0 - b_diff * 0.7), 1)
+        scored_tracks.append((score, k_dist, shift, b_diff, ot, oa))
+    scored_tracks.sort(key=lambda x: x[0], reverse=True)
+
+    return {
+        "needs_analysis": False,
+        "track_id": track_id,
+        "source_bpm": src_bpm,
+        "source_key": src_key,
+        "matched_beats": [
+            {
+                "id": b.id,
+                "name": b.name,
+                "genre": b.genre,
+                "bpm": b.bpm,
+                "musical_key": b.musical_key,
+                "duration_seconds": b.duration_seconds,
+                "key_distance": k_dist,
+                "pitch_shift_semitones": shift,
+                "bpm_diff": round(b_diff, 1),
+                "match_score": score,
+                "stream_url": storage.get_signed_url(b.storage_key) if b.storage_key else None,
+            }
+            for score, k_dist, shift, b_diff, b in scored_beats[:limit]
+        ],
+        "matched_tracks": [
+            {
+                "id": ot.id,
+                "project_id": ot.project_id,
+                "title": ot.title,
+                "bpm": oa.bpm,
+                "musical_key": oa.musical_key,
+                "key_distance": k_dist,
+                "pitch_shift_semitones": shift,
+                "bpm_diff": round(b_diff, 1),
+                "match_score": score,
+            }
+            for score, k_dist, shift, b_diff, ot, oa in scored_tracks[:limit]
+        ],
+    }

@@ -273,8 +273,31 @@ def create_and_render_remix(
     beat_wav_path = None
     beat_bpm = None
     beat_key = None
-    if getattr(body, "beat_library_id", None):
-        beat_item = db.query(BeatLibraryItem).filter(BeatLibraryItem.id == body.beat_library_id).first()
+    req_beat_id = getattr(body, "beat_library_id", None)
+    if req_beat_id == "auto":
+        candidates = (
+            db.query(BeatLibraryItem)
+            .filter(BeatLibraryItem.category == "Full Beat", BeatLibraryItem.storage_key.isnot(None))
+            .all()
+        )
+        if candidates:
+            note_map = {"C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11}
+            def _r(k: str) -> int:
+                s = (k or "Am").strip()
+                return note_map.get(s[:-1] if (s.endswith("m") and not s.endswith("dim")) else s, 9)
+            def _score(bi: BeatLibraryItem) -> float:
+                kd = min(abs(_r(bi.musical_key) - _r(body.musical_key)) % 12, 12 - (abs(_r(bi.musical_key) - _r(body.musical_key)) % 12))
+                bd = min(abs(float(bi.bpm) - float(body.bpm)), abs(float(bi.bpm) * 2 - float(body.bpm)), abs(float(bi.bpm) - float(body.bpm) * 2))
+                return 100.0 - kd * 9.0 - bd * 0.7
+            best_item = max(candidates, key=_score)
+            try:
+                beat_wav_path = storage.ensure_local_copy(best_item.storage_key)
+                beat_bpm = best_item.bpm
+                beat_key = best_item.musical_key
+            except FileNotFoundError:
+                beat_wav_path = None
+    elif req_beat_id:
+        beat_item = db.query(BeatLibraryItem).filter(BeatLibraryItem.id == req_beat_id).first()
         if beat_item and beat_item.storage_key:
             try:
                 beat_wav_path = storage.ensure_local_copy(beat_item.storage_key)

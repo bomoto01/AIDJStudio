@@ -136,6 +136,12 @@ export default function StudioWorkspacePage() {
     enabled: !!activeTrackId,
   });
 
+  const { data: recoData, refetch: refetchReco } = useQuery({
+    queryKey: ["recommendations", activeTrackId],
+    queryFn: () => api.getRecommendations(activeTrackId!),
+    enabled: !!activeTrackId && !!analysisData?.analysis,
+  });
+
   const { data: stemsData, refetch: refetchStems } = useQuery({
     queryKey: ["stems", activeTrackId],
     queryFn: () => api.listStems(activeTrackId!),
@@ -723,6 +729,96 @@ export default function StudioWorkspacePage() {
                           {c.chord} ({c.time}s)
                         </span>
                       ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-studio-cyan/30 bg-studio-panel p-4 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-xs font-bold uppercase text-studio-cyan">
+                          AI Tự Động Gợi Ý Beat & Bài Phù Hợp Để Mix
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          Tự động chấm điểm theo Key ({analysisData.analysis.musical_key}) & BPM ({analysisData.analysis.bpm}, hỗ trợ half/double-time).
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => refetchReco()}
+                        className="rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-studio-cyan/60"
+                      >
+                        Làm mới gợi ý
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-300">Beat thật phù hợp trong Kho (`Full Beat`):</div>
+                      {(recoData?.matched_beats || []).length > 0 ? (
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {recoData.matched_beats.map((b: any) => (
+                            <div key={b.id} className="rounded-lg border border-studio-border bg-[#0b0f18] p-3 space-y-2 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="font-semibold text-white">{b.name}</div>
+                                <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                                  {b.match_score}% khớp
+                                </span>
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-400">
+                                {b.bpm} BPM (lệch {b.bpm_diff}) • Key {b.musical_key} (pitch {b.pitch_shift_semitones >= 0 ? `+${b.pitch_shift_semitones}` : b.pitch_shift_semitones} st)
+                              </div>
+                              {b.stream_url && <audio controls src={b.stream_url} className="h-7 w-full" />}
+                              <button
+                                onClick={() =>
+                                  runAction(`Đang ghép beat "${b.name}" với bài hiện tại...`, async () => {
+                                    await api.createRemix({
+                                      project_id: projectId,
+                                      source_track_id: activeTrackId,
+                                      name: `Auto Mix • ${b.name}`,
+                                      genre: b.genre || "vinahouse",
+                                      bpm: b.bpm,
+                                      musical_key: analysisData.analysis.musical_key,
+                                      energy: 0.95,
+                                      target_duration_seconds: 60,
+                                      vocal_mode: "keep_vocal",
+                                      melody_mode: "original",
+                                      beat_library_id: b.id,
+                                    });
+                                    await refetchRemixes();
+                                    setActiveTab("remix");
+                                  })
+                                }
+                                className="w-full rounded-lg bg-studio-violet px-3 py-1.5 text-[11px] font-semibold text-white hover:opacity-90"
+                              >
+                                Ghép Beat Này Vào Remix
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">Chưa có Full Beat nào trong Kho Beat.</div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 border-t border-slate-800/80 pt-3">
+                      <div className="text-[11px] font-semibold text-slate-300">Bài hát khác phù hợp để mix / mashup:</div>
+                      {(recoData?.matched_tracks || []).length > 0 ? (
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {recoData.matched_tracks.map((tr: any) => (
+                            <div key={tr.id} className="flex items-center justify-between rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs">
+                              <div>
+                                <div className="font-semibold text-white">{tr.title}</div>
+                                <div className="font-mono text-[10px] text-slate-400">
+                                  {tr.bpm} BPM • Key {tr.musical_key} (lệch {tr.bpm_diff} BPM, {tr.key_distance} st)
+                                </div>
+                              </div>
+                              <span className="rounded bg-studio-cyan/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-studio-cyan">
+                                {tr.match_score}%
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-slate-400">Hãy import & phân tích thêm bài hát khác để AI gợi ý ghép đôi.</div>
+                      )}
                     </div>
                   </div>
                 </div>
