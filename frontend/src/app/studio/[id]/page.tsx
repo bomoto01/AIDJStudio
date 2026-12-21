@@ -302,8 +302,8 @@ export default function StudioWorkspacePage() {
 
       {/* MAIN WORKSPACE */}
       <div className="flex flex-1 overflow-hidden">
-        {/* LEFT SIDEBAR */}
-        <aside className="w-52 shrink-0 overflow-y-auto border-r border-studio-border bg-studio-panel p-2.5 space-y-1">
+        {/* LEFT SIDEBAR (FL Studio Browser Rack) */}
+        <aside className="w-52 shrink-0 overflow-y-auto border-r border-studio-border bg-[#20272e] p-2 space-y-0.5">
           {STUDIO_TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -311,13 +311,13 @@ export default function StudioWorkspacePage() {
               <button
                 key={t.id}
                 onClick={() => setActiveTab(t.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition ${
+                className={`flex w-full items-center gap-2.5 rounded px-2.5 py-2 text-left text-xs font-semibold transition border-l-2 ${
                   active
-                    ? "bg-studio-cyan/15 text-studio-cyan border border-studio-cyan/30"
-                    : "text-slate-300 hover:bg-studio-elevated hover:text-white"
+                    ? "border-[#ff8c1a] bg-[#303a44] text-[#ffb366]"
+                    : "border-transparent text-slate-300 hover:bg-[#2a333c] hover:text-white"
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-[#ff8c1a]" : "text-slate-400"}`} />
                 {t.label}
               </button>
             );
