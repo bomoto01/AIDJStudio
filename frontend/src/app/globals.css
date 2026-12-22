@@ -7,29 +7,26 @@
 }
 
 body {
-  background: linear-gradient(180deg, #212830 0%, #1d2329 45%, #181d22 100%);
-  color: #e5e9ef;
+  background: radial-gradient(circle at 18% 12%, rgba(236, 72, 153, 0.22), transparent 42%),
+    radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.20), transparent 45%),
+    radial-gradient(circle at 50% 95%, rgba(244, 114, 182, 0.14), transparent 50%),
+    #0b0718;
+  color: #f8fafc;
   font-family: Inter, system-ui, -apple-system, sans-serif;
 }
 
-.fl-lcd {
-  background: #12161a;
-  border: 1px solid #38434e;
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
-}
-
-/* FL Studio compact slate & orange scrollbars */
+/* SynthWave Pink Studio scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #181d22;
+  background: #0b0718;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3d4956;
+  background: #4c2a6a;
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #ff8c1a;
+  background: #ec4899;
 }
