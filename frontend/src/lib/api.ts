@@ -141,6 +141,8 @@ export const api = {
     request<any>(`/api/remix/${remixId}/arrangement`, { method: "PUT", body: JSON.stringify(payload) }),
   createRemix: (payload: Record<string, any>) =>
     request<any>("/api/remix/create", { method: "POST", body: JSON.stringify(payload) }),
+  autoRemixBySongName: (payload: { project_id: string; song_name: string; target_duration_seconds?: number }) =>
+    request<any>("/api/remix/auto-by-song-name", { method: "POST", body: JSON.stringify(payload) }),
   autoRemix: (project_id: string, source_track_id: string, preferred_genre?: string) =>
     request<any>("/api/remix/auto-remix", {
       method: "POST",

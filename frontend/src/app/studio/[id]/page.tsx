@@ -114,6 +114,8 @@ export default function StudioWorkspacePage() {
   const [stemModel, setStemModel] = useState<"htdemucs" | "htdemucs_6s">("htdemucs");
   const [stemShift, setStemShift] = useState<Record<string, { semitones: number; tempo: number }>>({});
   const [transformedStemUrls, setTransformedStemUrls] = useState<Record<string, string>>({});
+  const [autoSongQuery, setAutoSongQuery] = useState("");
+  const [autoSongResult, setAutoSongResult] = useState<any | null>(null);
 
   useEffect(() => {
     if (!getToken()) router.push("/login");
@@ -1147,6 +1149,54 @@ export default function StudioWorkspacePage() {
 
           {activeTab === "remix" && (
             <div className="space-y-4">
+              {/* 1-CLICK BY SONG NAME: SEARCH -> ANALYZE BPM/KEY -> DEMUCS VOCAL -> AUTO PICK BEST BEAT -> RENDER */}
+              <div className="rounded-xl border border-pink-500/40 bg-studio-panel p-4 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-pink-300">
+                  <Sparkles className="h-4 w-4" /> AI Tự Làm Remix Từ Tên Bài Hát (A → Z)
+                </div>
+                <p className="text-xs text-slate-400">
+                  Chỉ cần nhập tên bài hát → AI tự tìm bản gốc, phân tích BPM/Key, tách vocal sạch (Modal Demucs), chọn Beat/Bass khớp nhất trong Kho Beat và ghép hoàn chỉnh.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={autoSongQuery}
+                    onChange={(e) => setAutoSongQuery(e.target.value)}
+                    placeholder="Nhập tên bài hát (VD: Kém duyên, Làm người yêu anh nhé baby...)"
+                    className="min-w-[260px] flex-1 rounded-lg border border-studio-border bg-[#0b0f18] px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    disabled={!autoSongQuery.trim()}
+                    onClick={() =>
+                      runAction(`AI đang tự tìm, phân tích BPM/Key, tách vocal & chọn beat cho "${autoSongQuery.trim()}"...`, async () => {
+                        const res = await api.autoRemixBySongName({
+                          project_id: projectId,
+                          song_name: autoSongQuery.trim(),
+                          target_duration_seconds: 60,
+                        });
+                        setAutoSongResult(res);
+                        setSelectedRemixId(res.id);
+                        await refetchTracks();
+                        await refetchRemixes();
+                      })
+                    }
+                    className="rounded-lg bg-studio-cyan px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    AI Tự Phân Tích &amp; Remix
+                  </button>
+                </div>
+                {autoSongResult && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-100 space-y-1">
+                    <div>
+                      <strong>Bài gốc:</strong> {autoSongResult.source_track_title} ({autoSongResult.source_bpm} BPM • Key {autoSongResult.source_key})
+                    </div>
+                    <div>
+                      <strong>Beat đã chọn:</strong> {autoSongResult.matched_beat_name} ({autoSongResult.match_score}% khớp) • Vocal: {autoSongResult.vocal_source_used}
+                    </div>
+                    {autoSongResult.stream_url && <audio controls src={autoSongResult.stream_url} className="mt-2 h-8 w-full" />}
+                  </div>
+                )}
+              </div>
+
               {/* 1-CLICK AI AUTO REMIX + REFERENCE STYLE LEARNING */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <div className="rounded-xl border border-studio-cyan/40 bg-studio-panel p-4 space-y-3">

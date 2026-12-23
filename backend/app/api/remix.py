@@ -607,3 +607,264 @@ def apply_reference_remix_style(
         arrangement=profile.get("arrangement") or DEFAULT_ARRANGEMENT,
     )
     return create_and_render_remix(req, owner_email, db)
+
+
+from pydantic import BaseModel as _AutoBaseModel, Field as _AutoField
+
+
+class AutoBySongNameRequest(_AutoBaseModel):
+    project_id: str
+    song_name: str = _AutoField(..., min_length=2, max_length=200)
+    target_duration_seconds: float = _AutoField(default=60.0, ge=16.0, le=120.0)
+    use_modal_demucs: bool = True
+
+
+def _pick_best_library_beat(db: Session, target_key: str, target_bpm: float) -> tuple[BeatLibraryItem | None, float]:
+    candidates = (
+        db.query(BeatLibraryItem)
+        .filter(BeatLibraryItem.category == "Full Beat", BeatLibraryItem.storage_key.isnot(None))
+        .all()
+    )
+    if not candidates:
+        return None, 0.0
+    note_map = {
+        "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3, "E": 4, "F": 5,
+        "F#": 6, "Gb": 6, "G": 7, "G#": 8, "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+    }
+    def _root(k: str) -> int:
+        s = (k or "Am").strip()
+        return note_map.get(s[:-1] if (s.endswith("m") and not s.endswith("dim")) else s, 9)
+    best_item = None
+    best_score = -1.0
+    for bi in candidates:
+        kd = abs(_root(bi.musical_key) - _root(target_key)) % 12
+        kd = min(kd, 12 - kd)
+        bd = min(
+            abs(float(bi.bpm) - float(target_bpm)),
+            abs(float(bi.bpm) * 2.0 - float(target_bpm)),
+            abs(float(bi.bpm) - float(target_bpm) * 2.0),
+        )
+        pure_bonus = 6.0 if "Pure Drums" in (bi.name or "") else 0.0
+        sc = max(0.0, 100.0 - kd * 9.0 - bd * 0.7 + pure_bonus)
+        if sc > best_score:
+            best_score = sc
+            best_item = bi
+    return best_item, round(min(100.0, best_score), 1)
+
+
+@router.post("/auto-by-song-name", status_code=201)
+async def auto_remix_by_song_name(
+    body: AutoBySongNameRequest,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """1-click end-to-end: search song by name -> analyze BPM/Key -> separate clean vocal -> pick best beat -> render remix."""
+    import base64
+    import subprocess
+    from pathlib import Path
+
+    import soundfile as sf
+    import yt_dlp
+
+    from app.services.cloud_ai import CloudStemAdapter
+
+    project = db.query(Project).filter(Project.id == body.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án.")
+
+    q = body.song_name.strip()
+    skip_words = ("remix", "nonstop", "vinahouse", "speed up", "mashup", "karaoke", "beat")
+    try:
+        with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "skip_download": True}) as ydl:
+            info = ydl.extract_info(f"ytsearch5:{q} official audio", download=False)
+            entries = (info or {}).get("entries") or []
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không tìm được bài hát: {exc}") from exc
+
+    if not entries:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy bài hát phù hợp cho '{q}'.")
+
+    chosen = next(
+        (e for e in entries if not any(w in (e.get("title") or "").lower() for w in skip_words)),
+        entries[0],
+    )
+    video_url = chosen.get("webpage_url") or chosen.get("url") or f"https://www.youtube.com/watch?v={chosen.get('id')}"
+    track_title = str(chosen.get("title") or q)[:200]
+
+    storage = StorageService()
+    track_id = str(uuid.uuid4())
+    src_key = f"projects/{project.id}/sources/{track_id}.mp3"
+    local_mp3 = storage.local_path_for(src_key)
+    local_mp3.parent.mkdir(parents=True, exist_ok=True)
+    ydl_opts = {
+        "format": "bestaudio/best",
+        "outtmpl": str(local_mp3)[:-4] + ".%(ext)s",
+        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "192"}],
+        "quiet": True,
+        "no_warnings": True,
+    }
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.extract_info(video_url, download=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không tải được audio từ YouTube: {exc}") from exc
+
+    sf_info = sf.info(str(local_mp3))
+    storage.save_file(src_key, local_mp3, "audio/mpeg")
+    meta = analyze_audio_file(local_mp3)
+
+    src = SourceTrack(
+        id=track_id,
+        project_id=project.id,
+        title=track_title,
+        original_filename=f"{track_id}.mp3",
+        format="mp3",
+        storage_key=src_key,
+        storage_provider=storage.provider_name,
+        file_size_bytes=local_mp3.stat().st_size,
+        duration_seconds=float(sf_info.duration),
+        sample_rate=int(sf_info.samplerate),
+        channels=int(sf_info.channels),
+        waveform_peaks=meta.get("analysis_meta", {}).get("waveform_peaks", []),
+        source_url=video_url,
+    )
+    db.add(src)
+    db.flush()
+    analysis = AudioAnalysis(
+        track_id=src.id,
+        bpm=float(meta["bpm"]),
+        musical_key=str(meta["musical_key"]),
+        scale=str(meta.get("scale", "minor")),
+        energy=float(meta.get("energy", 0.65)),
+        mood=str(meta.get("mood", "Energetic")),
+        vocal_presence=float(meta.get("vocal_presence", 0.7)),
+        tempo_stability=float(meta.get("tempo_stability", 0.95)),
+        chords=meta.get("chords", []),
+        loudness_lufs=float(meta.get("loudness_lufs", -14.0)),
+        peak_db=float(meta.get("peak_db", -1.0)),
+        bpm_confidence=float(meta.get("bpm_confidence", 0.9)),
+        key_confidence=float(meta.get("key_confidence", 0.7)),
+        analysis_meta=meta.get("analysis_meta", {}),
+    )
+    db.add(analysis)
+    db.commit()
+
+    clip_start = 20.0 if float(sf_info.duration) > 95.0 else 0.0
+    clip_dur = min(65.0, max(16.0, float(sf_info.duration) - clip_start))
+    clip_path = Path(str(local_mp3)[:-4] + "_hook.mp3")
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", str(clip_start), "-t", str(clip_dur), "-i", str(local_mp3), "-b:a", "192k", str(clip_path)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    vocal_stem_path = None
+    if body.use_modal_demucs:
+        adapter = CloudStemAdapter()
+        if adapter.is_configured():
+            stem_res = await adapter.separate_stems(clip_path, track_id)
+            if stem_res.get("ok"):
+                stems_map = (stem_res.get("data") or {}).get("stems") or {}
+                for stem_type, b64_data in stems_map.items():
+                    if stem_type not in {"vocals", "drums", "bass", "other"} or not isinstance(b64_data, str):
+                        continue
+                    raw_bytes = base64.b64decode(b64_data)
+                    s_key = f"projects/{project.id}/stems/{track_id}/{stem_type}.wav"
+                    storage.save_bytes(s_key, raw_bytes, content_type="audio/wav")
+                    db.add(
+                        Stem(
+                            track_id=track_id,
+                            stem_type=stem_type,
+                            storage_key=s_key,
+                            file_size_bytes=len(raw_bytes),
+                            duration_seconds=clip_dur,
+                            provider="cloud_demucs",
+                            status="completed",
+                        )
+                    )
+                    if stem_type == "vocals":
+                        vocal_stem_path = storage.ensure_local_copy(s_key)
+                db.commit()
+
+    target_bpm = 136.0
+    beat_item, match_score = _pick_best_library_beat(db, analysis.musical_key, target_bpm)
+    beat_wav_path = None
+    beat_bpm = None
+    beat_key = None
+    if beat_item and beat_item.storage_key:
+        try:
+            beat_wav_path = storage.ensure_local_copy(beat_item.storage_key)
+            beat_bpm = beat_item.bpm
+            beat_key = beat_item.musical_key
+        except FileNotFoundError:
+            beat_wav_path = None
+
+    remix_id = str(uuid.uuid4())
+    out_key = f"projects/{project.id}/remixes/{remix_id}.wav"
+    out_path = storage.local_path_for(out_key)
+    arr = [
+        {"section_type": "Intro", "bars": 4, "energy": 0.65},
+        {"section_type": "Drop 1", "bars": 16, "energy": 0.98},
+        {"section_type": "Drop 2", "bars": 16, "energy": 1.00},
+    ]
+    render_meta = render_remix_audio(
+        out_wav=out_path,
+        source_path=clip_path,
+        source_bpm=analysis.bpm,
+        genre=beat_item.genre if beat_item else "vinahouse_dap",
+        target_bpm=target_bpm,
+        musical_key=analysis.musical_key,
+        energy=0.96,
+        duration_seconds=min(body.target_duration_seconds, clip_dur),
+        vocal_mode="keep_vocal",
+        melody_mode="original",
+        sections=arr,
+        vocal_stem_path=vocal_stem_path,
+        title=f"{track_title} - AI Auto Remix",
+        source_offset_seconds=0.0,
+        detected_chords=analysis.chords,
+        beat_wav_path=beat_wav_path,
+        beat_bpm=beat_bpm,
+        beat_key=beat_key,
+    )
+    storage.save_file(out_key, out_path, "audio/wav")
+
+    rv = RemixVersion(
+        id=remix_id,
+        project_id=project.id,
+        source_track_id=src.id,
+        name=f"{track_title[:48]} • AI Auto Beat Match",
+        genre=beat_item.genre if beat_item else "vinahouse_dap",
+        bpm=target_bpm,
+        musical_key=analysis.musical_key,
+        energy=0.96,
+        target_duration_seconds=min(body.target_duration_seconds, clip_dur),
+        vocal_mode="keep_vocal",
+        melody_mode="original",
+        output_storage_key=out_key,
+        output_duration_seconds=render_meta["duration_seconds"],
+        waveform_peaks=render_meta["waveform_peaks"],
+        config={
+            "arrangement": arr,
+            "vocal_source_used": render_meta.get("vocal_source_used"),
+            "beat_library_id": beat_item.id if beat_item else None,
+            "matched_beat_name": beat_item.name if beat_item else "TR-909 Built-in Samples",
+            "match_score": match_score,
+        },
+    )
+    db.add(rv)
+    db.commit()
+    return {
+        "id": rv.id,
+        "name": rv.name,
+        "source_track_title": track_title,
+        "source_bpm": analysis.bpm,
+        "source_key": analysis.musical_key,
+        "target_bpm": target_bpm,
+        "matched_beat_name": beat_item.name if beat_item else "TR-909 Built-in Samples",
+        "match_score": match_score,
+        "vocal_source_used": render_meta.get("vocal_source_used"),
+        "duration_seconds": rv.output_duration_seconds,
+        "stream_url": storage.get_signed_url(out_key),
+    }
