@@ -116,6 +116,9 @@ export default function StudioWorkspacePage() {
   const [transformedStemUrls, setTransformedStemUrls] = useState<Record<string, string>>({});
   const [autoSongQuery, setAutoSongQuery] = useState("");
   const [autoSongResult, setAutoSongResult] = useState<any | null>(null);
+  const [extSuggestions, setExtSuggestions] = useState<any[]>([]);
+  const [extSugLoading, setExtSugLoading] = useState(false);
+  const [extSugMsg, setExtSugMsg] = useState("");
 
   useEffect(() => {
     if (!getToken()) router.push("/login");
@@ -824,6 +827,53 @@ export default function StudioWorkspacePage() {
                         </div>
                       ) : (
                         <div className="text-[11px] text-slate-400">Hãy import & phân tích thêm bài hát khác để AI gợi ý ghép đôi.</div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 border-t border-slate-800/80 pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-[11px] font-semibold text-pink-300">
+                          Gợi ý bài hát BÊN NGOÀI để Mix / Mashup (AI Gemini):
+                        </div>
+                        <button
+                          disabled={!activeTrackId || extSugLoading}
+                          onClick={async () => {
+                            if (!activeTrackId) return;
+                            setExtSugLoading(true);
+                            setExtSugMsg("");
+                            try {
+                              const res = await api.getExternalSuggestions(activeTrackId);
+                              setExtSuggestions(res.suggestions || []);
+                              if (res.message) setExtSugMsg(res.message);
+                            } catch (err: any) {
+                              setExtSugMsg(err?.message || "Lỗi khi gọi AI gợi ý.");
+                            } finally {
+                              setExtSugLoading(false);
+                            }
+                          }}
+                          className="rounded-lg bg-studio-violet px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
+                        >
+                          {extSugLoading ? "Đang hỏi AI..." : "AI Gợi Ý Bài Ngoài"}
+                        </button>
+                      </div>
+                      {extSugMsg && <div className="text-[11px] text-amber-300">{extSugMsg}</div>}
+                      {extSuggestions.length > 0 && (
+                        <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                          {extSuggestions.map((sg: any, idx: number) => (
+                            <div key={idx} className="rounded-lg border border-pink-500/25 bg-[#0b0f18] p-3 text-xs space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <div className="font-semibold text-white">{sg.title}</div>
+                                  <div className="text-[10px] text-slate-400">{sg.artist} • {sg.style}</div>
+                                </div>
+                                <span className="shrink-0 rounded bg-pink-500/20 px-1.5 py-0.5 font-mono text-[10px] text-pink-200">
+                                  {sg.bpm} BPM • {sg.musical_key}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-300">{sg.reason}</p>
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>

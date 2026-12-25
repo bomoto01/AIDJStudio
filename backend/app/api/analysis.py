@@ -383,3 +383,101 @@ def get_mix_recommendations(
             for score, k_dist, shift, b_diff, ot, oa in scored_tracks[:limit]
         ],
     }
+
+
+@router.get("/{track_id}/external-suggestions")
+def get_external_mix_suggestions(
+    track_id: str,
+    owner_email: Annotated[str, Depends(require_owner)],
+    db: Annotated[Session, Depends(get_db)],
+):
+    """Use backend-only Gemini API to suggest real external Vietnamese/international songs compatible for DJ mixing/mashup."""
+    import json
+    import httpx
+    from app.core.config import get_settings
+
+    track = db.query(SourceTrack).filter(SourceTrack.id == track_id).first()
+    if not track:
+        raise HTTPException(status_code=404, detail="Không tìm thấy track.")
+    analysis = (
+        db.query(AudioAnalysis)
+        .filter(AudioAnalysis.track_id == track_id)
+        .order_by(AudioAnalysis.created_at.desc())
+        .first()
+    )
+    if not analysis:
+        return {"needs_analysis": True, "provider": "none", "suggestions": []}
+
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        return {
+            "needs_analysis": False,
+            "provider": "not_configured",
+            "message": "Chưa cấu hình GEMINI_API_KEY trên backend.",
+            "suggestions": [],
+        }
+
+    prompt = (
+        f"Bạn là DJ/Music Producer chuyên nghiệp tại Việt Nam. "
+        f"Bài hát hiện tại: \"{track.title}\", BPM={analysis.bpm}, Key={analysis.musical_key}, Mood={analysis.mood}, Energy={analysis.energy}. "
+        f"Hãy gợi ý đúng 5 bài hát BÊN NGOÀI (ưu tiên 3 bài nhạc Việt V-Pop/Ballad/Remix nổi tiếng + 2 bài quốc tế/EDM) "
+        f"có thể mix/mashup mượt mà cùng bài này (tương đồng Key/Camelot hoặc BPM/half-time/double-time). "
+        f"Trả về DUY NHẤT JSON array hợp lệ (không markdown, không giải thích ngoài JSON), mỗi phần tử có các trường: "
+        f"title (string), artist (string), bpm (number), musical_key (string), style (string), reason (string tiếng Việt ngắn gọn)."
+    )
+    headers = {"x-goog-api-key": settings.gemini_api_key, "Content-Type": "application/json"}
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.4, "responseMimeType": "application/json"},
+    }
+
+    last_err = ""
+    for model_name in ("gemini-2.5-flash", "gemini-3.8-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        try:
+            with httpx.Client(timeout=20.0) as client:
+                resp = client.post(url, headers=headers, json=body)
+            if resp.status_code != 200:
+                last_err = f"HTTP {resp.status_code}"
+                continue
+            data = resp.json()
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if text.startswith("```"):
+                text = text.strip("`").replace("json", "", 1).strip()
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                cleaned = [
+                    {
+                        "title": str(item.get("title", ""))[:120],
+                        "artist": str(item.get("artist", ""))[:100],
+                        "bpm": item.get("bpm"),
+                        "musical_key": str(item.get("musical_key", ""))[:16],
+                        "style": str(item.get("style", ""))[:60],
+                        "reason": str(item.get("reason", ""))[:260],
+                    }
+                    for item in parsed[:6]
+                    if isinstance(item, dict) and item.get("title")
+                ]
+                return {
+                    "needs_analysis": False,
+                    "provider": model_name,
+                    "source_bpm": analysis.bpm,
+                    "source_key": analysis.musical_key,
+                    "suggestions": cleaned,
+                }
+        except Exception as exc:
+            last_err = str(exc)[:120]
+            continue
+
+    return {
+        "needs_analysis": False,
+        "provider": "unavailable",
+        "message": f"Không thể lấy gợi ý từ Gemini lúc này ({last_err}).",
+        "suggestions": [],
+    }
